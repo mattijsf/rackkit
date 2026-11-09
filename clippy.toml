@@ -1,0 +1,7 @@
+# Thresholds for the lints the root Cargo.toml switches on.
+
+# a function longer than this is two functions; a table of cases that is longer says why
+too-many-lines-threshold = 120
+# a loop over the pixels of the letters of a line of text is seven deep by its nature
+excessive-nesting-threshold = 8
+cognitive-complexity-threshold = 30
