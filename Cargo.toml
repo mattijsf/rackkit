@@ -23,6 +23,15 @@ exclude = [
     ".release-please-manifest.json",
 ]
 
+[features]
+default = ["lua"]
+# Load .lua effect plug-ins in a sandboxed Lua 5.4 VM (vendored C sources).
+# No Lua ever runs on the audio thread: scripts build a static DSP graph once.
+lua = ["dep:mlua"]
+
+[dependencies]
+mlua = { version = "0.10", features = ["lua54", "vendored"], optional = true }
+
 [lints.rust]
 unreachable_pub = "warn"
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(docsrs)"] }
