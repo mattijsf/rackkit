@@ -24,13 +24,16 @@ exclude = [
 ]
 
 [features]
-default = ["lua"]
+default = ["lua", "rack"]
 # Load .lua effect plug-ins in a sandboxed Lua 5.4 VM (vendored C sources).
 # No Lua ever runs on the audio thread: scripts build a static DSP graph once.
 lua = ["dep:mlua"]
+# Lock-free real-time effects chain (Rack / RackVoice) using an SPSC ring buffer.
+rack = ["lua", "dep:rtrb"]
 
 [dependencies]
 mlua = { version = "0.10", features = ["lua54", "vendored"], optional = true }
+rtrb = { version = "0.4.1", optional = true }
 
 [lints.rust]
 unreachable_pub = "warn"
@@ -67,3 +70,7 @@ cognitive_complexity = "warn"
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
+
+[[example]]
+name = "effectcost"
+required-features = ["lua"]
