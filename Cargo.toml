@@ -71,6 +71,14 @@ cognitive_complexity = "warn"
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
+[[test]]
+name = "effects"
+required-features = ["rack"]
+
+[[test]]
+name = "layout"
+required-features = ["lua"]
+
 [[example]]
 name = "effectcost"
 required-features = ["lua"]
