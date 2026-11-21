@@ -1,0 +1,27 @@
+# Git hooks. One-time setup after clone: `lefthook install` (brew install lefthook)
+#
+# pre-commit: fast format and spelling checks on staged files.
+pre-commit:
+  parallel: true
+  commands:
+    rustfmt:
+      glob: "**/*.rs"
+      run: cargo fmt --all -- --check
+    taplo:
+      glob: "*.toml"
+      run: command -v taplo >/dev/null 2>&1 && taplo fmt --check {staged_files} 2>/dev/null || true
+    shell:
+      glob: "tools/*.sh"
+      run: command -v shellcheck >/dev/null 2>&1 && shellcheck {staged_files} && shfmt -d {staged_files} || true
+    typos:
+      run: command -v typos >/dev/null 2>&1 && typos --force-exclude {staged_files} || true
+
+commit-msg:
+  commands:
+    conventional:
+      run: bash tools/check-commit-message.sh {1}
+
+pre-push:
+  commands:
+    gate:
+      run: tools/gate.sh

@@ -1,0 +1,10 @@
+# Layout for workspace TOML files checked by `taplo fmt` in tools/gate.sh and lefthook.
+include = ["Cargo.toml", "studio/Cargo.toml", "*.toml", ".taplo.toml"]
+exclude = ["target/**"]
+
+[formatting]
+indent_string = "    "
+column_width = 110
+array_auto_expand = false
+array_auto_collapse = false
+align_comments = false

@@ -1,0 +1,11 @@
+# Spelling checked by `typos` (tools/gate.sh and pre-commit hook).
+[files]
+extend-exclude = [
+    "studio/web/vendor/",
+    "studio/web/pkg/",
+    "Cargo.lock",
+]
+
+[default.extend-words]
+# Spectral envelope resonance peak in audio DSP
+formant = "formant"
