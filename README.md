@@ -84,6 +84,21 @@ Benchmark all effects on your machine (10 seconds of stereo 44.1 kHz audio each)
 cargo run --release --example effectcost -- effects
 ```
 
+## `rackkit-studio` (interactive authoring & testing GUI)
+
+The workspace includes [`studio/`](studio/) (`rackkit-studio`), a desktop workbench for authoring, verifying, and auditioning `.lua` effects without pulling GUI or audio-device dependencies into the core `rackkit` crate:
+
+```bash
+cargo run --release -p rackkit-studio
+# Or open specific scripts / a folder directly:
+cargo run --release -p rackkit-studio -- effects/reverb.lua
+```
+
+- **Live authoring & hot-reload:** In-app syntax-highlighted Lua editor (auto-compile, `Cmd/Ctrl+Enter` apply, `Cmd/Ctrl+S` save) plus external file watching (`notify`) and clear script refusal banners that keep the previous working graph running.
+- **Dynamic UI & presets:** Renders `Plugin::params`, `Plugin::ui` (`slider`, `toggle`, `choice`, `label`, `group` with `enabledBy` dimming), `Param::readout`, tooltips, and presets.
+- **Repeatable test sources & verification:** Deterministic generators (sine, log sweep, pink/white noise, impulse + manual trigger, dynamic burst, two-tone, silence, stereo/mono/out-of-phase routing), audio file playback (`WAV`/`FLAC`/`MP3`/`OGG`/`M4A`/`AIFF`), and one-click multi-rate + block-exactness + 10 s CPU verification.
+- **Real-time analyzers:** Dry/Wet stereo dBFS meters with peak hold, clip & `NaN`/`Inf` alerts, triggered oscilloscope, 2048-point Hann FFT spectrum analyzer, and live audio-thread DSP CPU cost.
+
 ## Building & testing
 
 ```bash

@@ -23,6 +23,11 @@ exclude = [
     ".release-please-manifest.json",
 ]
 
+[workspace]
+resolver = "2"
+members = [".", "studio"]
+default-members = ["."]
+
 [features]
 default = ["lua", "rack"]
 # Load .lua effect plug-ins in a sandboxed Lua 5.4 VM (vendored C sources).
