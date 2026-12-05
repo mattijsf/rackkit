@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <meta name="color-scheme" content="dark" />
+  <title>rackkit-studio (WebAssembly)</title>
+  <style>
+    html, body {
+      color-scheme: dark;
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #15181e;
+      color: #dce4ee;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    #rackkit_canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      position: absolute;
+      inset: 0;
+      outline: none;
+    }
+
+    #loading_overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 10;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      background: #15181e;
+      transition: opacity 0.2s ease;
+    }
+
+    #loading_overlay.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .brand {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      color: #5ce0b8;
+    }
+
+    .status {
+      font-size: 13px;
+      color: #9aa7b8;
+    }
+
+    .spinner {
+      width: 24px;
+      height: 24px;
+      border: 2.5px solid #2a313d;
+      border-top-color: #5ce0b8;
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+
+    .error-box {
+      max-width: 560px;
+      padding: 14px 18px;
+      border-radius: 8px;
+      background: #38161a;
+      border: 1px solid #da4c54;
+      color: #ff9fa4;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      white-space: pre-wrap;
+      display: none;
+    }
+
+    #perf_hud {
+      position: fixed;
+      top: 8px;
+      right: 8px;
+      z-index: 20;
+      pointer-events: none;
+      background: rgba(12, 15, 20, 0.90);
+      border: 1px solid #3c6c62;
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      line-height: 1.45;
+      color: #c8f2e4;
+      white-space: pre;
+      display: none;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="rackkit_canvas"></canvas>
+  <pre id="perf_hud"></pre>
+
+  <div id="loading_overlay">
+    <div class="spinner" id="loading_spinner"></div>
+    <div class="brand">rackkit-studio</div>
+    <div class="status" id="loading_status">Initializing Lua 5.4 WASM runtime…</div>
+    <div class="error-box" id="error_box"></div>
+  </div>
+
+  <script src="./vendor/wasmoon/index.js"></script>
+  <script type="module">
+    import { initLuaBridge } from "./lua_bridge.js";
+    import initWasm, { start_rackkit_studio } from "./pkg/rackkit_studio.js";
+
+    const statusEl = document.getElementById("loading_status");
+    const overlayEl = document.getElementById("loading_overlay");
+    const spinnerEl = document.getElementById("loading_spinner");
+    const errorEl = document.getElementById("error_box");
+
+    function showError(err) {
+      spinnerEl.style.display = "none";
+      statusEl.textContent = "Failed to start rackkit-studio";
+      errorEl.style.display = "block";
+      errorEl.textContent = String(err && err.stack ? err.stack : err);
+      console.error("rackkit-studio boot error:", err);
+    }
+
+    async function boot() {
+      try {
+        statusEl.textContent = "Initializing Lua 5.4 WASM runtime…";
+        await initLuaBridge("./vendor/wasmoon/glue.wasm");
+
+        statusEl.textContent = "Loading rackkit-studio DSP & WebGL2 engine…";
+        await initWasm();
+
+        statusEl.textContent = "Mounting studio…";
+        await start_rackkit_studio("rackkit_canvas");
+
+        overlayEl.classList.add("hidden");
+        setTimeout(() => overlayEl.remove(), 250);
+        startPerfHud();
+      } catch (err) {
+        showError(err);
+      }
+    }
+
+    function pct(sorted, p) {
+      if (!sorted.length) return 0;
+      return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))];
+    }
+
+    function startPerfHud() {
+      const st = globalThis.__rackkit_perf;
+      if (!st || !st.enabled) return;
+      const hud = document.getElementById("perf_hud");
+      hud.style.display = "block";
+      const canvas = document.getElementById("rackkit_canvas");
+
+      let rafRunning = true;
+      function onRaf(ts) {
+        if (!rafRunning) return;
+        st.rafTimes.push(ts);
+        requestAnimationFrame(onRaf);
+      }
+      requestAnimationFrame(onRaf);
+
+      setInterval(() => {
+        const now = performance.now();
+        const cutoff = now - 2000;
+        while (st.rafTimes.length && st.rafTimes[0] < cutoff) st.rafTimes.shift();
+        while (st.uiTimes.length && st.uiTimes[0] < cutoff) {
+          st.uiTimes.shift();
+          st.uiCpuMs.shift();
+        }
+        while (st.audioTimes.length && st.audioTimes[0] < cutoff) {
+          st.audioTimes.shift();
+          st.audioCpuMs.shift();
+        }
+
+        const deltas = (arr) => {
+          const out = [];
+          for (let i = 1; i < arr.length; i++) out.push(arr[i] - arr[i - 1]);
+          out.sort((a, b) => a - b);
+          return out;
+        };
+        const rafD = deltas(st.rafTimes);
+        const uiD = deltas(st.uiTimes);
+        const audD = deltas(st.audioTimes);
+        const uiCpu = [...st.uiCpuMs].sort((a, b) => a - b);
+        const audCpu = [...st.audioCpuMs].sort((a, b) => a - b);
+
+        const spanSec = (arr) => arr.length > 1 ? (arr[arr.length - 1] - arr[0]) / 1000 : 0;
+        const rafFps = spanSec(st.rafTimes) > 0 ? (st.rafTimes.length - 1) / spanSec(st.rafTimes) : 0;
+        const uiFps = spanSec(st.uiTimes) > 0 ? (st.uiTimes.length - 1) / spanSec(st.uiTimes) : 0;
+        const audHz = spanSec(st.audioTimes) > 0 ? (st.audioTimes.length - 1) / spanSec(st.audioTimes) : 0;
+        const jank20 = uiD.filter((d) => d > 20).length;
+        const jank33 = uiD.filter((d) => d > 33).length;
+        const zeroPct = st.uiTotalFrames ? (100 * st.uiZeroTelemetry / st.uiTotalFrames) : 0;
+
+        hud.textContent =
+          `PERF (2s window) | DPR=${window.devicePixelRatio.toFixed(2)} | ${canvas.width}x${canvas.height}\n` +
+          `rAF FPS:   ${rafFps.toFixed(1)} (p50=${pct(rafD, 0.5).toFixed(1)}ms p95=${pct(rafD, 0.95).toFixed(1)}ms max=${pct(rafD, 1).toFixed(1)}ms)\n` +
+          `UI FPS:    ${uiFps.toFixed(1)} (p50=${pct(uiD, 0.5).toFixed(1)}ms p95=${pct(uiD, 0.95).toFixed(1)}ms max=${pct(uiD, 1).toFixed(1)}ms) jank>20ms=${jank20} >33ms=${jank33}\n` +
+          `UI CPU:    p50=${pct(uiCpu, 0.5).toFixed(2)}ms p95=${pct(uiCpu, 0.95).toFixed(2)}ms max=${pct(uiCpu, 1).toFixed(2)}ms\n` +
+          `Audio CB:  ${audHz.toFixed(1)} Hz (p50=${pct(audD, 0.5).toFixed(1)}ms max=${pct(audD, 1).toFixed(1)}ms) cpu p95=${pct(audCpu, 0.95).toFixed(2)}ms max=${pct(audCpu, 1).toFixed(2)}ms\n` +
+          `No-audio UI frames: ${zeroPct.toFixed(0)}% (${st.uiZeroTelemetry}/${st.uiTotalFrames}) | Hist pts: ${st.uiHistoryPts}`;
+      }, 500);
+    }
+
+    boot();
+  </script>
+</body>
+</html>
