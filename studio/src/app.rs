@@ -242,6 +242,12 @@ impl StudioApp {
         app
     }
 
+    /// Marks the active renderer as virtual/software so animations cap to ~30 fps.
+    #[cfg(target_os = "windows")]
+    pub fn set_software_gl(&mut self, software: bool) {
+        self.software_gl = software;
+    }
+
     fn restore_session(&mut self, cli_paths: &[PathBuf], persisted: Option<&PersistedState>) {
         if self.source_params.kind == SourceKind::AudioFile {
             if let Some(path) = self.track_library.preferred_existing_path() {
@@ -4573,7 +4579,11 @@ fn discover_library() -> Vec<LibraryEntry> {
                 .flatten()
                 .map(|e| e.path())
                 .filter(|p| {
-                    p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lua"))
+                    p.is_file()
+                        && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lua"))
+                        && p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| !n.starts_with('.'))
                 })
                 .collect();
             found.sort();
