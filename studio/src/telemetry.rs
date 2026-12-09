@@ -421,6 +421,9 @@ pub(crate) struct TelemetryAnalyzer {
     pub(crate) spectro_diff: VecDeque<[f32; SPECTRO_ROWS]>,
     /// Incremented whenever spectrogram columns change so textures upload lazily.
     pub(crate) spectro_revision: u64,
+    /// Monotonic count of `history` entries pushed (starts at `MAX_HISTORY_POINTS` so
+    /// `history_seq - count` never saturates to 0 and keeps decimation buckets phase-locked).
+    pub(crate) history_seq: u64,
     /// Monotonic count of dry frames received (used by `LiveProbeRuntime` to consume new chunks).
     pub(crate) total_frames_received: u64,
 
@@ -430,6 +433,10 @@ pub(crate) struct TelemetryAnalyzer {
     fft_scratch: Vec<Complex<f32>>,
     fft_buf: Vec<Complex<f32>>,
     blocks_since_fft: usize,
+    /// Consecutive digital-silence frames received (skips FFTs once `>= FFT_SIZE`).
+    silent_frames: usize,
+    /// Consecutive silent 60 Hz history/spectrogram buckets pushed (stops churn once scrolled clear).
+    silent_buckets: usize,
 }
 
 impl TelemetryAnalyzer {
@@ -463,6 +470,7 @@ impl TelemetryAnalyzer {
             spectro_wet: VecDeque::from(vec![[FLOOR_DB; SPECTRO_ROWS]; SPECTRO_COLS]),
             spectro_diff: VecDeque::from(vec![[0.0; SPECTRO_ROWS]; SPECTRO_COLS]),
             spectro_revision: 1,
+            history_seq: MAX_HISTORY_POINTS as u64,
             total_frames_received: 0,
             bucket: BucketAccum::default(),
             fft,
@@ -470,7 +478,21 @@ impl TelemetryAnalyzer {
             fft_scratch: vec![Complex::new(0.0, 0.0); scratch_len],
             fft_buf: vec![Complex::new(0.0, 0.0); FFT_SIZE],
             blocks_since_fft: 0,
+            silent_frames: FFT_SIZE,
+            silent_buckets: MAX_HISTORY_POINTS,
         }
+    }
+
+    /// True while audio tails, meters, or scrolling history/spectrogram still have visible motion.
+    pub(crate) fn has_active_visuals(&self) -> bool {
+        if self.frozen {
+            return false;
+        }
+        self.silent_buckets < MAX_HISTORY_POINTS
+            || self.dry_meter.left.peak_db > -80.0
+            || self.dry_meter.right.peak_db > -80.0
+            || self.wet_meter.left.peak_db > -80.0
+            || self.wet_meter.right.peak_db > -80.0
     }
 
     /// Drains all available telemetry blocks from the audio thread and updates meters/FFT/history.
@@ -480,19 +502,35 @@ impl TelemetryAnalyzer {
         sample_rate: u32,
     ) {
         let mut received = 0usize;
+        let mut fft_budget = 1usize;
         while let Ok(block) = consumer.pop() {
-            if self.ingest_block(&block, sample_rate) {
+            if self.ingest_block_inner(&block, sample_rate, &mut fft_budget) {
                 received += 1;
             }
         }
         if received > 0 && !self.frozen && self.blocks_since_fft > 0 {
             self.blocks_since_fft = 0;
-            self.recompute_spectrum(sample_rate);
+            if self.silent_frames >= FFT_SIZE {
+                self.decay_silent_spectrum();
+            } else if fft_budget > 0 {
+                self.recompute_spectrum(sample_rate);
+            }
         }
     }
 
     /// Processes a single telemetry block; exposed internally for deterministic unit tests.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn ingest_block(&mut self, block: &TelemetryBlock, sample_rate: u32) -> bool {
+        let mut fft_budget = usize::MAX;
+        self.ingest_block_inner(block, sample_rate, &mut fft_budget)
+    }
+
+    fn ingest_block_inner(
+        &mut self,
+        block: &TelemetryBlock,
+        sample_rate: u32,
+        fft_budget: &mut usize,
+    ) -> bool {
         let n = block.frames.min(TELEMETRY_FRAMES);
         if n == 0 {
             return false;
@@ -525,6 +563,13 @@ impl TelemetryAnalyzer {
             }
         }
         if !self.frozen {
+            let block_silent = block_is_silent(block, n);
+            if block_silent {
+                self.silent_frames = self.silent_frames.saturating_add(n);
+            } else {
+                self.silent_frames = 0;
+            }
+
             push_history(&mut self.dry_l, &block.dry_l[..n]);
             push_history(&mut self.dry_r, &block.dry_r[..n]);
             push_history(&mut self.wet_l, &block.wet_l[..n]);
@@ -535,13 +580,31 @@ impl TelemetryAnalyzer {
             self.bucket.ingest(block, n, dt);
             if self.bucket.elapsed_secs >= 1.0 / HISTORY_RATE_HZ {
                 let point = self.bucket.finish();
+                let fft_window_silent = self.silent_frames >= FFT_SIZE;
+                if fft_window_silent && self.silent_buckets >= MAX_HISTORY_POINTS {
+                    // Entire visible history & spectrogram is already flat silence: skip churn.
+                    self.blocks_since_fft = 0;
+                    return true;
+                }
                 if self.history.len() >= MAX_HISTORY_POINTS {
                     self.history.pop_front();
                 }
                 self.history.push_back(point);
+                self.history_seq = self.history_seq.wrapping_add(1);
                 self.histogram.record(&point);
-                self.recompute_spectrum(sample_rate);
-                self.push_spectrogram_column(sample_rate);
+
+                if fft_window_silent {
+                    self.decay_silent_spectrum();
+                    self.push_silent_spectrogram_column();
+                    self.silent_buckets = self.silent_buckets.saturating_add(1);
+                } else {
+                    self.silent_buckets = 0;
+                    if *fft_budget > 0 {
+                        *fft_budget -= 1;
+                        self.recompute_spectrum(sample_rate);
+                    }
+                    self.push_spectrogram_column(sample_rate);
+                }
                 self.blocks_since_fft = 0;
             }
         }
@@ -591,6 +654,35 @@ impl TelemetryAnalyzer {
             .resize(SPECTRO_COLS, [FLOOR_DB; SPECTRO_ROWS]);
         self.spectro_diff.clear();
         self.spectro_diff.resize(SPECTRO_COLS, [0.0; SPECTRO_ROWS]);
+        self.spectro_revision = self.spectro_revision.wrapping_add(1);
+        self.silent_buckets = MAX_HISTORY_POINTS;
+    }
+
+    /// Zero-FFT fast path when the full 2048-sample FFT window is silent.
+    fn decay_silent_spectrum(&mut self) {
+        for i in 0..self.dry_spectrum_db.len() {
+            self.dry_spectrum_db[i] =
+                (self.dry_spectrum_db[i] * 0.65 + FLOOR_DB * 0.35).max(FLOOR_DB);
+            self.wet_spectrum_db[i] =
+                (self.wet_spectrum_db[i] * 0.65 + FLOOR_DB * 0.35).max(FLOOR_DB);
+            self.wet_spectrum_peak_db[i] =
+                (self.wet_spectrum_peak_db[i] - 0.35).max(self.wet_spectrum_db[i]);
+        }
+        for i in 0..self.band_diff_db.len() {
+            self.band_diff_db[i] *= 0.72;
+            self.band_diff_peak_db[i] *= 0.96;
+        }
+    }
+
+    fn push_silent_spectrogram_column(&mut self) {
+        if self.spectro_wet.len() >= SPECTRO_COLS {
+            self.spectro_wet.pop_front();
+        }
+        self.spectro_wet.push_back([FLOOR_DB; SPECTRO_ROWS]);
+        if self.spectro_diff.len() >= SPECTRO_COLS {
+            self.spectro_diff.pop_front();
+        }
+        self.spectro_diff.push_back([0.0; SPECTRO_ROWS]);
         self.spectro_revision = self.spectro_revision.wrapping_add(1);
     }
 
@@ -698,6 +790,20 @@ impl TelemetryAnalyzer {
         }
         out
     }
+}
+
+fn block_is_silent(block: &TelemetryBlock, n: usize) -> bool {
+    const THRESH: f32 = 1e-6;
+    for i in 0..n {
+        if block.dry_l[i].abs() > THRESH
+            || block.dry_r[i].abs() > THRESH
+            || block.wet_l[i].abs() > THRESH
+            || block.wet_r[i].abs() > THRESH
+        {
+            return false;
+        }
+    }
+    true
 }
 
 fn sample_band_db(bins_db: &[f32], sample_rate: u32, lo_hz: f32, hi_hz: f32) -> f32 {

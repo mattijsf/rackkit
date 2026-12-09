@@ -387,50 +387,9 @@ fn draw_level_history(ui: &mut Ui, telemetry: &TelemetryAnalyzer, opts: Analyzer
     let start = telemetry.history.len() - count;
     draw_time_axis(&painter, plot, span_secs as f32, true);
 
-    let max_pts = (plot.width() as usize / 2).clamp(64, 240);
-    let stride = (count / max_pts).max(1);
-    let step_x = plot.width() / (count - 1).max(1) as f32;
-    let rect_w = (step_x * stride as f32).ceil();
-
-    let mut dry_rms_pts = Vec::with_capacity(count / stride + 2);
-    let mut wet_rms_pts = Vec::with_capacity(count / stride + 2);
-    let mut wet_pk_pts = Vec::with_capacity(count / stride + 2);
-
-    let mut i = 0usize;
-    while i < count {
-        let pt = telemetry.history[start + i];
-        let x = plot.left() + i as f32 * step_x;
-        let dry_y = db_to_y(pt.dry_rms_db, plot.top(), plot.height(), min_db, max_db);
-        let wet_y = db_to_y(pt.wet_rms_db, plot.top(), plot.height(), min_db, max_db);
-        let pk_y = db_to_y(pt.wet_peak_db, plot.top(), plot.height(), min_db, max_db);
-
-        if opts.show_dry && (dry_y - wet_y).abs() > 0.8 {
-            let color = if wet_y < dry_y {
-                Color32::from_rgba_unmultiplied(72, 220, 165, 62)
-            } else {
-                Color32::from_rgba_unmultiplied(242, 118, 92, 74)
-            };
-            let top_y = dry_y.min(wet_y);
-            let bot_y = dry_y.max(wet_y);
-            painter.rect_filled(
-                Rect::from_min_max(
-                    Pos2::new(x, top_y),
-                    Pos2::new((x + rect_w).min(plot.right()), bot_y),
-                ),
-                CornerRadius::ZERO,
-                color,
-            );
-        }
-
-        dry_rms_pts.push(Pos2::new(x, dry_y));
-        wet_rms_pts.push(Pos2::new(x, wet_y));
-        wet_pk_pts.push(Pos2::new(x, pk_y));
-        if i + stride >= count && i != count - 1 {
-            i = count - 1;
-        } else {
-            i += stride;
-        }
-    }
+    let (dry_rms_pts, wet_rms_pts, wet_pk_pts) = collect_level_history_traces(
+        &painter, plot, telemetry, start, count, min_db, max_db, opts,
+    );
 
     if opts.show_peak_hold {
         painter.add(Shape::line(
@@ -482,6 +441,98 @@ fn draw_level_history(ui: &mut Ui, telemetry: &TelemetryAnalyzer, opts: Analyzer
             LABEL_DIM,
         );
     }
+}
+
+#[expect(clippy::too_many_arguments, reason = "level history plot helper")]
+fn collect_level_history_traces(
+    painter: &egui::Painter,
+    plot: Rect,
+    telemetry: &TelemetryAnalyzer,
+    start: usize,
+    count: usize,
+    min_db: f32,
+    max_db: f32,
+    opts: AnalyzerOptions,
+) -> (Vec<Pos2>, Vec<Pos2>, Vec<Pos2>) {
+    let max_pts = (plot.width() as usize / 2).clamp(64, 240);
+    let buckets = phase_locked_buckets(telemetry.history_seq, count, max_pts);
+    let step_x = plot.width() / (count - 1).max(1) as f32;
+
+    let mut dry_rms_pts = Vec::with_capacity(buckets.len());
+    let mut wet_rms_pts = Vec::with_capacity(buckets.len());
+    let mut wet_pk_pts = Vec::with_capacity(buckets.len());
+
+    for (i, end) in buckets {
+        let bucket_len = (end - i).max(1);
+        let mut dry_sum = 0.0_f32;
+        let mut wet_sum = 0.0_f32;
+        let mut pk_max = f32::NEG_INFINITY;
+        for k in i..end {
+            let pt = telemetry.history[start + k];
+            dry_sum += pt.dry_rms_db;
+            wet_sum += pt.wet_rms_db;
+            pk_max = pk_max.max(pt.wet_peak_db);
+        }
+        let inv = 1.0 / bucket_len as f32;
+        let dry_y = db_to_y(dry_sum * inv, plot.top(), plot.height(), min_db, max_db);
+        let wet_y = db_to_y(wet_sum * inv, plot.top(), plot.height(), min_db, max_db);
+        let pk_y = db_to_y(pk_max, plot.top(), plot.height(), min_db, max_db);
+
+        let x_left = plot.left() + i as f32 * step_x;
+        let x_right = (plot.left() + end as f32 * step_x).min(plot.right());
+        let x_mid = plot.left() + ((i + end - 1) as f32 * 0.5) * step_x;
+
+        if opts.show_dry && (dry_y - wet_y).abs() > 0.8 {
+            let color = if wet_y < dry_y {
+                Color32::from_rgba_unmultiplied(72, 220, 165, 62)
+            } else {
+                Color32::from_rgba_unmultiplied(242, 118, 92, 74)
+            };
+            let top_y = dry_y.min(wet_y);
+            let bot_y = dry_y.max(wet_y);
+            painter.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(x_left, top_y),
+                    Pos2::new(x_right.max(x_left + 1.0), bot_y),
+                ),
+                CornerRadius::ZERO,
+                color,
+            );
+        }
+
+        dry_rms_pts.push(Pos2::new(x_mid, dry_y));
+        wet_rms_pts.push(Pos2::new(x_mid, wet_y));
+        wet_pk_pts.push(Pos2::new(x_mid, pk_y));
+    }
+
+    (dry_rms_pts, wet_rms_pts, wet_pk_pts)
+}
+
+/// Partition `0..count` into decimation buckets phase-locked to `history_seq` so every
+/// interior bucket always aggregates the exact same samples as history scrolls left.
+fn phase_locked_buckets(history_seq: u64, count: usize, max_pts: usize) -> Vec<(usize, usize)> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let stride = (count / max_pts.max(1)).max(1);
+    let abs_start = history_seq.wrapping_sub(count as u64);
+    let rem = (abs_start % stride as u64) as usize;
+    let first_len = if stride == 1 {
+        1
+    } else {
+        (stride - rem).min(count)
+    };
+
+    let mut out = Vec::with_capacity(count / stride + 2);
+    let mut i = 0usize;
+    let mut next_len = first_len;
+    while i < count {
+        let end = (i + next_len).min(count);
+        out.push((i, end));
+        i = end;
+        next_len = stride;
+    }
+    out
 }
 
 /// Draws a dual scrolling timeline: `Wet − Dry` gain delta (top) and Stereo Width/Correlation (bottom).
@@ -1385,29 +1436,38 @@ fn draw_gain_delta_subplot(
             );
         }
     }
+    let max_pts = (plot.width() as usize / 2).clamp(64, 240);
+    let buckets = phase_locked_buckets(telemetry.history_seq, count, max_pts);
     let step_x = plot.width() / (count - 1).max(1) as f32;
     let zero_y = db_to_y(0.0, plot.top(), plot.height(), -18.0, 18.0);
-    let mut delta_pts = Vec::with_capacity(count);
-    for i in 0..count {
-        let pt = telemetry.history[start + i];
-        let x = plot.left() + i as f32 * step_x;
-        let y = db_to_y(pt.gain_delta_db, plot.top(), plot.height(), -18.0, 18.0);
+    let mut delta_pts = Vec::with_capacity(buckets.len());
+    for (i, end) in buckets {
+        let inv = 1.0 / (end - i).max(1) as f32;
+        let mut delta_sum = 0.0_f32;
+        for k in i..end {
+            delta_sum += telemetry.history[start + k].gain_delta_db;
+        }
+        let delta = delta_sum * inv;
+        let x_left = plot.left() + i as f32 * step_x;
+        let x_right = (plot.left() + end as f32 * step_x).min(plot.right());
+        let x_mid = plot.left() + ((i + end - 1) as f32 * 0.5) * step_x;
+        let y = db_to_y(delta, plot.top(), plot.height(), -18.0, 18.0);
         if (y - zero_y).abs() > 0.6 {
-            let color = if pt.gain_delta_db >= 0.0 {
+            let color = if delta >= 0.0 {
                 Color32::from_rgba_unmultiplied(72, 218, 160, 95)
             } else {
                 Color32::from_rgba_unmultiplied(242, 118, 92, 110)
             };
             painter.rect_filled(
                 Rect::from_min_max(
-                    Pos2::new(x, y.min(zero_y)),
-                    Pos2::new((x + step_x).ceil(), y.max(zero_y)),
+                    Pos2::new(x_left, y.min(zero_y)),
+                    Pos2::new(x_right.max(x_left + 1.0), y.max(zero_y)),
                 ),
                 CornerRadius::ZERO,
                 color,
             );
         }
-        delta_pts.push(Pos2::new(x, y));
+        delta_pts.push(Pos2::new(x_mid, y));
     }
     painter.add(Shape::line(delta_pts, Stroke::new(1.5_f32, WET_L_COLOR)));
 }
@@ -1434,16 +1494,25 @@ fn draw_stereo_width_subplot(
             LABEL_DIM,
         );
     }
+    let max_pts = (plot.width() as usize / 2).clamp(64, 240);
+    let buckets = phase_locked_buckets(telemetry.history_seq, count, max_pts);
     let step_x = plot.width() / (count - 1).max(1) as f32;
-    let mut dry_w_pts = Vec::with_capacity(count);
-    let mut wet_w_pts = Vec::with_capacity(count);
-    let mut corr_pts = Vec::with_capacity(count);
-    for i in 0..count {
-        let pt = telemetry.history[start + i];
-        let x = plot.left() + i as f32 * step_x;
-        dry_w_pts.push(Pos2::new(x, plot.bottom() - pt.dry_width * plot.height()));
-        wet_w_pts.push(Pos2::new(x, plot.bottom() - pt.wet_width * plot.height()));
-        let corr_norm = (pt.wet_corr * 0.5 + 0.5).clamp(0.0, 1.0);
+    let mut dry_w_pts = Vec::with_capacity(buckets.len());
+    let mut wet_w_pts = Vec::with_capacity(buckets.len());
+    let mut corr_pts = Vec::with_capacity(buckets.len());
+    for (i, end) in buckets {
+        let inv = 1.0 / (end - i).max(1) as f32;
+        let (mut dw, mut ww, mut corr) = (0.0_f32, 0.0_f32, 0.0_f32);
+        for k in i..end {
+            let pt = telemetry.history[start + k];
+            dw += pt.dry_width;
+            ww += pt.wet_width;
+            corr += pt.wet_corr;
+        }
+        let x = plot.left() + ((i + end - 1) as f32 * 0.5) * step_x;
+        dry_w_pts.push(Pos2::new(x, plot.bottom() - (dw * inv) * plot.height()));
+        wet_w_pts.push(Pos2::new(x, plot.bottom() - (ww * inv) * plot.height()));
+        let corr_norm = ((corr * inv) * 0.5 + 0.5).clamp(0.0, 1.0);
         corr_pts.push(Pos2::new(x, plot.bottom() - corr_norm * plot.height()));
     }
     if show_dry {
@@ -1558,4 +1627,39 @@ fn db_to_y(db: f32, top: f32, height: f32, min_db: f32, max_db: f32) -> f32 {
 fn hz_to_x(hz: f32, left: f32, width: f32, min_hz: f32, max_hz: f32) -> f32 {
     let norm = ((hz / min_hz).ln() / (max_hz / min_hz).ln()).clamp(0.0, 1.0);
     left + norm * width
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phase_locked_buckets_keep_exact_sample_membership_from_startup() {
+        // Right at startup (history_seq = MAX_HISTORY_POINTS), pushing samples one by one
+        // must keep every interior bucket bound to the exact same absolute sample indices.
+        for &(count, max_pts) in &[(300, 190), (600, 190), (1200, 190), (600, 120)] {
+            let mut prev_abs_buckets: Option<Vec<(u64, u64)>> = None;
+            for step in 0..15u64 {
+                let seq = crate::telemetry::MAX_HISTORY_POINTS as u64 + step;
+                let abs_start = seq - count as u64;
+                let buckets = phase_locked_buckets(seq, count, max_pts);
+                let abs_buckets: Vec<(u64, u64)> = buckets
+                    .iter()
+                    .map(|&(i, end)| (abs_start + i as u64, abs_start + end as u64))
+                    .collect();
+                if let Some(prev) = &prev_abs_buckets {
+                    // Every full interior bucket from the previous frame (excluding the
+                    // leftmost exiting bucket and rightmost growing bucket) must reappear
+                    // verbatim in the next frame.
+                    for &(a, b) in &prev[1..prev.len().saturating_sub(1)] {
+                        assert!(
+                            abs_buckets.contains(&(a, b)),
+                            "bucket ({a}..{b}) shifted on step {step} (count={count}, max_pts={max_pts})"
+                        );
+                    }
+                }
+                prev_abs_buckets = Some(abs_buckets);
+            }
+        }
+    }
 }

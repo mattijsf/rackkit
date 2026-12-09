@@ -3435,6 +3435,7 @@ impl eframe::App for StudioApp {
         // - 30 fps cap on VMware/software GL to avoid saturating software rasterization.
         // - 4 Hz when paused & idle so external file watching still triggers with ~0% idle CPU.
         let animating = self.source_params.playing
+            || self.telemetry.has_active_visuals()
             || self.decoding_audio
             || self
                 .slots
