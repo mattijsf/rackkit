@@ -10,6 +10,10 @@ export default defineConfig({
       title: "rackkit",
       description:
         "Cross-platform real-time audio DSP graph engine and effects rack scripted in sandboxed Lua.",
+      favicon: "/favicon.svg",
+      logo: {
+        src: "./src/assets/logo.svg",
+      },
       social: [
         { icon: "github", label: "GitHub", href: "https://github.com/mattijsf/rackkit" },
       ],
@@ -20,6 +24,7 @@ export default defineConfig({
       lastUpdated: true,
       head: [
         { tag: "meta", attrs: { name: "theme-color", content: "#5ce0b8" } },
+        { tag: "link", attrs: { rel: "apple-touch-icon", href: "/rackkit/icon-192.png" } },
         {
           tag: "style",
           content:

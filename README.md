@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="https://raw.githubusercontent.com/mattijsf/rackkit/main/assets/icon.svg" alt="rackkit icon" width="56" height="56" />
+</p>
+
 # rackkit
 
 [![crates.io](https://img.shields.io/crates/v/rackkit.svg)](https://crates.io/crates/rackkit)

@@ -1629,6 +1629,7 @@ impl StudioApp {
 
     fn draw_transport_row(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
+            paint_brand_icon(ui, 18.0);
             ui.label(
                 RichText::new("rackkit-studio")
                     .strong()
@@ -3397,6 +3398,52 @@ impl StudioApp {
                     });
             });
     }
+}
+
+fn paint_brand_icon(ui: &mut Ui, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let p = ui.painter_at(rect);
+    let s = size / 18.0;
+    let pt = |x: f32, y: f32| egui::pos2(rect.left() + x * s, rect.top() + y * s);
+
+    // Mini rack chassis matching assets/icon.svg
+    p.rect_filled(
+        rect,
+        CornerRadius::same((4.0 * s).round() as u8),
+        Color32::from_rgb(24, 31, 41),
+    );
+    p.rect_stroke(
+        rect,
+        CornerRadius::same((4.0 * s).round() as u8),
+        Stroke::new(1.0_f32, Color32::from_rgb(56, 72, 92)),
+        egui::StrokeKind::Inside,
+    );
+    // Upper waveform bay
+    let bay = egui::Rect::from_min_max(pt(2.5, 2.5), pt(15.5, 9.8));
+    p.rect_filled(bay, CornerRadius::same(2), Color32::from_rgb(12, 16, 22));
+    p.add(egui::Shape::line(
+        vec![
+            pt(3.6, 6.2),
+            pt(5.8, 3.6),
+            pt(9.0, 8.6),
+            pt(12.2, 4.2),
+            pt(14.4, 6.2),
+        ],
+        Stroke::new((1.5 * s).max(1.2), Color32::from_rgb(92, 224, 184)),
+    ));
+    // Lower knobs + amber/teal LED bar
+    p.circle_filled(pt(5.2, 13.4), 1.8 * s, Color32::from_rgb(52, 68, 86));
+    p.circle_filled(pt(5.2, 13.4), 0.7 * s, Color32::from_rgb(92, 224, 184));
+    p.circle_filled(pt(9.8, 13.4), 1.8 * s, Color32::from_rgb(52, 68, 86));
+    p.circle_filled(pt(9.8, 13.4), 0.7 * s, Color32::from_rgb(92, 224, 184));
+    p.line_segment(
+        [pt(13.0, 12.1), pt(15.2, 12.1)],
+        Stroke::new((1.2 * s).max(1.0), Color32::from_rgb(242, 194, 72)),
+    );
+    p.line_segment(
+        [pt(13.0, 14.3), pt(15.2, 14.3)],
+        Stroke::new((1.2 * s).max(1.0), Color32::from_rgb(92, 224, 184)),
+    );
 }
 
 fn short_display_path(path: &Path) -> String {

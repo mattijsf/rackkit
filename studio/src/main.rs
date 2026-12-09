@@ -102,12 +102,18 @@ fn main() -> eframe::Result<()> {
         }
     };
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("rackkit-studio")
+        .with_inner_size([1240.0, 740.0])
+        .with_min_inner_size([920.0, 620.0])
+        .with_drag_and_drop(true);
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icon-64.png"))
+    {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("rackkit-studio")
-            .with_inner_size([1240.0, 740.0])
-            .with_min_inner_size([920.0, 620.0])
-            .with_drag_and_drop(true),
+        viewport,
         #[cfg(target_os = "windows")]
         wgpu_options,
         ..Default::default()
