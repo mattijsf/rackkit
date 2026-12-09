@@ -46,13 +46,13 @@ local balance = param.number {
 
 local low = param.number {
   id = "low", name = "Keep Bass", min = 60, max = 400, default = 180,
-  unit = "hz", decimals = 0, smoothMs = 30,
+  unit = "hz", taper = "log", decimals = 0, smoothMs = 30,
   help = "Low-end crossover below which kick and bass stay untouched in full stereo.",
 }
 
 local high = param.number {
   id = "high", name = "Keep Air", min = 2000, max = 12000, default = 5200,
-  unit = "hz", decimals = 0, smoothMs = 30,
+  unit = "hz", taper = "log", decimals = 0, smoothMs = 30,
   help = "High-end crossover above which cymbals, hi-hats, and shimmer stay untouched in full stereo.",
 }
 

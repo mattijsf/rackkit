@@ -20,7 +20,7 @@ plugin {
 }
 
 local decay = param.number {
-  id = "decay", name = "Decay", min = 0.3, max = 6, default = 1.2, unit = "s",
+  id = "decay", name = "Decay", min = 0.3, max = 6, default = 1.2, unit = "s", taper = "log",
   help = "How long the tail takes to fade. Size sets how big the room sounds and this how long it rings.",
 }
 

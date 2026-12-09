@@ -37,7 +37,7 @@ local spread = param.number {
 
 local window = param.number {
   id = "window", name = "Window", min = 20, max = 90, default = 45,
-  unit = "ms", decimals = 0, smoothMs = 40,
+  unit = "ms", taper = "log", decimals = 0, smoothMs = 40,
   help = "Crossfade grain length: shorter (20-30 ms) keeps drums tight; longer (60-85 ms) smooths pads & keys.",
 }
 

@@ -884,3 +884,226 @@ end
     let bad_mode = center_src.replace("\"center\"", "\"magic\"");
     assert!(Plugin::load(&bad_mode).unwrap_err().contains("magic"));
 }
+
+#[test]
+fn eq_24_accurately_shapes_bands_and_voicings() {
+    let plugin = load(&folder("effects/eq_24.lua")).unwrap();
+    let idx = |id: &str| {
+        plugin
+            .params
+            .iter()
+            .position(|p| p.id == id)
+            .unwrap_or_else(|| panic!("missing parameter {id}"))
+    };
+    let make = || Engine::new(plugin.build(44_100, 2).unwrap());
+
+    // 1. Flat default is exact unity across the spectrum.
+    let mut flat = make();
+    for hz in [60.0, 1_031.0, 10_165.0] {
+        let g = gain_db(&mut flat, hz, 0.25);
+        assert!(g.abs() < 0.02, "flat at {hz} Hz should be unity: {g}");
+    }
+
+    // 2. Accurate mode single-band +6 dB hits target cleanly with near-zero neighbor bleed.
+    let mut single = make();
+    single.set_parameter(idx("auto_gain"), 0.0);
+    single.set_parameter(idx("b14"), 6.0);
+    single.settle();
+    let at_center = gain_db(&mut single, 1_030.7, 0.25);
+    let at_neighbor = gain_db(&mut single, 1_372.1, 0.25);
+    assert!(
+        (at_center - 6.0).abs() < 0.25,
+        "accurate single band +6 dB @ 1.03 kHz: {at_center}"
+    );
+    assert!(
+        at_neighbor.abs() < 0.35,
+        "accurate decoupling keeps neighbor bleed tiny: {at_neighbor}"
+    );
+
+    // 3. Accurate mode all-bands +6 dB sums flat without naive cascade pile-up (+11 dB).
+    let mut all_up = make();
+    all_up.set_parameter(idx("auto_gain"), 0.0);
+    for band in 1..=24 {
+        all_up.set_parameter(idx(&format!("b{band:02}")), 6.0);
+    }
+    all_up.settle();
+    for hz in [140.0, 440.0, 1_031.0, 3_237.0, 7_636.0, 18_000.0] {
+        let g = gain_db(&mut all_up, hz, 0.25);
+        assert!(
+            (5.5..=6.55).contains(&g),
+            "matched all-bands +6 dB should sum flat near +6 dB at {hz} Hz: {g}"
+        );
+    }
+
+    // 4. Auto-Headroom lowers unboosted frequencies by the peak boost; EQ Scale 0 flattens.
+    let mut headroom = make();
+    headroom.set_parameter(idx("auto_gain"), 1.0);
+    headroom.set_parameter(idx("b14"), 6.0);
+    headroom.settle();
+    let far_gain = gain_db(&mut headroom, 100.0, 0.25);
+    assert!(
+        (far_gain + 6.0).abs() < 0.2,
+        "auto-headroom lowers unboosted band by -6 dB: {far_gain}"
+    );
+    headroom.set_parameter(idx("scale"), 0.0);
+    headroom.settle();
+    assert!(
+        gain_db(&mut headroom, 1_030.7, 0.25).abs() < 0.02,
+        "EQ Scale = 0 bypasses the EQ curve cleanly"
+    );
+
+    // 5. Proportional-Q widens on gentle boosts (+3 dB) and tightens on deep boosts (+12 dB).
+    let prop_bleed = |boost_db: f32| {
+        let mut e = make();
+        e.set_parameter(idx("auto_gain"), 0.0);
+        e.set_parameter(idx("mode"), 1.0);
+        e.set_parameter(idx("b14"), boost_db);
+        e.settle();
+        let center = gain_db(&mut e, 1_030.7, 0.25);
+        let adj = gain_db(&mut e, 1_372.1, 0.25);
+        adj / center
+    };
+    let gentle_ratio = prop_bleed(3.0);
+    let deep_ratio = prop_bleed(12.0);
+    assert!(
+        gentle_ratio > deep_ratio + 0.15,
+        "proportional-Q should tighten with gain (gentle={gentle_ratio:.2}, deep={deep_ratio:.2})"
+    );
+}
+
+#[test]
+fn eq_24_routes_mid_side_and_butterworth_cuts() {
+    let plugin = load(&folder("effects/eq_24.lua")).unwrap();
+    let idx = |id: &str| {
+        plugin
+            .params
+            .iter()
+            .position(|p| p.id == id)
+            .unwrap_or_else(|| panic!("missing parameter {id}"))
+    };
+    let make = || Engine::new(plugin.build(44_100, 2).unwrap());
+
+    // Mid Only vs Side Only routing via linear M/S matrix.
+    let measure_stereo = |eng: &mut Engine, hz: f32, invert_right: bool| {
+        let frames = (0.25 * 44_100.0) as usize;
+        let mut out = Vec::with_capacity(frames);
+        for i in 0..frames {
+            let s = (2.0 * PI * hz * i as f32 / 44_100.0).sin() * 0.4;
+            let mut frame = [s, if invert_right { -s } else { s }];
+            eng.process(&mut frame);
+            out.push(frame[0]);
+        }
+        20.0 * (rms(&out[frames / 2..]) / (0.4 / 2f32.sqrt())).log10()
+    };
+
+    let mut mid_only = make();
+    mid_only.set_parameter(idx("auto_gain"), 0.0);
+    mid_only.set_parameter(idx("channel_mode"), 1.0);
+    mid_only.set_parameter(idx("b14"), 6.0);
+    mid_only.settle();
+    assert!(
+        (measure_stereo(&mut mid_only, 1_030.7, false) - 6.0).abs() < 0.25,
+        "Mid Only boosts center (L=R)"
+    );
+    assert!(
+        measure_stereo(&mut mid_only, 1_030.7, true).abs() < 0.05,
+        "Mid Only leaves pure Side (L=-R) untouched"
+    );
+
+    let mut side_only = make();
+    side_only.set_parameter(idx("auto_gain"), 0.0);
+    side_only.set_parameter(idx("channel_mode"), 2.0);
+    side_only.set_parameter(idx("b14"), 6.0);
+    side_only.settle();
+    assert!(
+        measure_stereo(&mut side_only, 1_030.7, false).abs() < 0.05,
+        "Side Only leaves pure Mid (L=R) untouched"
+    );
+    assert!(
+        (measure_stereo(&mut side_only, 1_030.7, true) - 6.0).abs() < 0.25,
+        "Side Only boosts pure Side (L=-R)"
+    );
+
+    // 7. 24 dB/oct Low-Cut HPF and 12 dB/oct High-Cut LPF.
+    let mut cuts = make();
+    cuts.set_parameter(idx("hpf_on"), 1.0);
+    cuts.set_parameter(idx("hpf_freq"), 100.0);
+    cuts.set_parameter(idx("lpf_on"), 1.0);
+    cuts.set_parameter(idx("lpf_freq"), 6_000.0);
+    cuts.settle();
+    let sub = gain_db(&mut cuts, 50.0, 0.4);
+    let mid = gain_db(&mut cuts, 1_000.0, 0.25);
+    let hi = gain_db(&mut cuts, 12_000.0, 0.25);
+    assert!(
+        (-26.0..-22.0).contains(&sub),
+        "24 dB/oct HPF one octave below 100 Hz: {sub}"
+    );
+    assert!(mid.abs() < 0.2, "passband at 1 kHz stays flat: {mid}");
+    assert!(
+        (-13.5..-10.5).contains(&hi),
+        "matched 12 dB/oct LPF one octave above 6 kHz stays analog-accurate: {hi}"
+    );
+}
+
+#[test]
+fn matched_biquad_eliminates_nyquist_cramping_and_separates_control_budget() {
+    // 1. Vicanek Nyquist-matched peaking at 18 kHz (44.1 kHz sr): exact peak, exact reciprocal
+    //    cut, and uncramped skirt near Nyquist compared to RBJ.
+    let peaking = |design: &str, gain: f32| {
+        engine(&format!(
+            r#"
+plugin {{ id = "t.bq.{design}", name = "BQ", version = "1.0.0" }}
+function build(g, ctx)
+  local o = {{}}
+  for ch = 0, ctx.channels - 1 do
+    o[ch] = g.biquad {{ input = g.input(ch), kind = "peaking", design = "{design}", freq = 18000, q = 2.4, gainDb = {gain} }}
+  end
+  return o
+end
+"#
+        ))
+    };
+    let mut m_boost = peaking("matched", 6.0);
+    let mut m_cut = peaking("matched", -6.0);
+    let mut rbj_boost = peaking("rbj", 6.0);
+
+    let m_center = gain_db(&mut m_boost, 18_000.0, 0.25);
+    let m_cut_center = gain_db(&mut m_cut, 18_000.0, 0.25);
+    assert!(
+        (m_center - 6.0).abs() < 0.05,
+        "matched 18 kHz boost hits +6 dB: {m_center}"
+    );
+    assert!(
+        (m_cut_center + 6.0).abs() < 0.05,
+        "matched 18 kHz cut hits exact reciprocal -6 dB: {m_cut_center}"
+    );
+    // Near Nyquist (21 kHz), matched preserves the analog skirt while RBJ cramps down toward 0 dB.
+    let m_nyq = gain_db(&mut m_boost, 21_000.0, 0.25);
+    let rbj_nyq = gain_db(&mut rbj_boost, 21_000.0, 0.25);
+    assert!(
+        m_nyq > 2.5 && m_nyq > rbj_nyq + 1.5,
+        "matched preserves high-frequency skirt near Nyquist (matched={m_nyq:.2}, rbj={rbj_nyq:.2})"
+    );
+
+    // 2. Control-rate math has its own headroom above the 512 audio-rate node cap.
+    let ctrl_heavy = r#"
+plugin { id = "t.ctrl.budget", name = "CtrlBudget", version = "1.0.0" }
+local p = param.number { id = "p", default = 1, min = 0, max = 2 }
+function build(g, ctx)
+  local acc = p
+  for i = 1, 600 do
+    acc = g.mul(acc, 1)
+  end
+  local o = {}
+  for ch = 0, ctx.channels - 1 do
+    o[ch] = g.mul(g.input(ch), acc)
+  end
+  return o
+end
+"#;
+    let plugin =
+        Plugin::load(ctrl_heavy).expect("600 control-rate nodes fit within 2048 total cap");
+    let prog = plugin.build(44_100, 2).unwrap();
+    assert!(prog.control_len() >= 600);
+    assert!(prog.audio_len() <= 4);
+}

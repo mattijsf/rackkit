@@ -13,7 +13,7 @@ plugin {
 }
 
 local rate = param.number {
-  id = "rate", name = "Rate", min = 0.1, max = 12, default = 4, unit = "hz",
+  id = "rate", name = "Rate", min = 0.1, max = 12, default = 4, unit = "hz", taper = "log",
   help = "How often the volume sways, in cycles per second.",
 }
 local depth = param.number {
