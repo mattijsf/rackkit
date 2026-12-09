@@ -38,6 +38,8 @@ jobs:
           wasm-pack build studio --target web --release --out-dir web/pkg --no-opt
           rm -f studio/web/pkg/.gitignore
           touch studio/web/.nojekyll
+          short_sha="${GITHUB_SHA::7}"
+          sed -i "s/__RACKKIT_BUILD__/${short_sha}/g" studio/web/index.html
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:

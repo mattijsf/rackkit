@@ -179,7 +179,7 @@ mod backend {
     }
 
     impl AudioOutput {
-        #[allow(clippy::needless_pass_by_value)]
+        #[allow(clippy::needless_pass_by_value, clippy::unnecessary_wraps)]
         pub(crate) fn start(
             handle: OutputDeviceHandle,
             info: AudioConfigInfo,
@@ -282,19 +282,23 @@ mod backend {
 mod backend {
     use std::sync::Arc;
 
+    use js_sys::Float32Array;
     use wasm_bindgen::closure::Closure;
     use wasm_bindgen::prelude::wasm_bindgen;
     use wasm_bindgen::{JsCast as _, JsValue};
-    use web_sys::{
-        AudioContext, AudioContextOptions, AudioContextState, AudioProcessingEvent,
-        ScriptProcessorNode,
-    };
+    use web_sys::{AudioContext, AudioContextOptions, AudioContextState};
     use web_time::Instant;
 
     #[wasm_bindgen]
     extern "C" {
         fn rackkit_perf_audio(cb_ms: f32);
         fn rackkit_is_mobile() -> bool;
+        fn rackkit_start_audio_worklet(
+            ctx: &AudioContext,
+            is_mobile: bool,
+            render_chunk: &js_sys::Function,
+        ) -> JsValue;
+        fn rackkit_stop_audio_worklet(handle: &JsValue);
     }
 
     use super::{AudioCommand, AudioConfigInfo, AudioStartOptions, CallbackState, CANDIDATE_RATES};
@@ -302,28 +306,14 @@ mod backend {
     use crate::sources::{db_to_linear, SignalGenerator};
     use crate::telemetry::TelemetryBlock;
 
-    /// Desktop keeps 512 frames (~10.7 ms @ 48 kHz) for crisp 60–165 Hz analyzers.
-    /// Mobile uses 2048 frames (~42.7 ms @ 48 kHz) + `"playback"` latency hint so main-thread
-    /// WebGL2 repaints, touch events, and GC pauses don't underrun `ScriptProcessorNode`.
-    const WEB_AUDIO_DESKTOP_BUFFER_FRAMES: u32 = 512;
-    const WEB_AUDIO_MOBILE_BUFFER_FRAMES: u32 = 2048;
-
-    fn web_audio_buffer_frames() -> u32 {
-        if rackkit_is_mobile() {
-            WEB_AUDIO_MOBILE_BUFFER_FRAMES
-        } else {
-            WEB_AUDIO_DESKTOP_BUFFER_FRAMES
-        }
-    }
-
     pub(crate) struct OutputDeviceHandle {
         ctx: AudioContext,
     }
 
     pub(crate) struct AudioOutput {
         ctx: AudioContext,
-        node: ScriptProcessorNode,
-        _closure: Closure<dyn FnMut(AudioProcessingEvent)>,
+        worklet_handle: JsValue,
+        _closure: Closure<dyn FnMut(u32) -> Float32Array>,
         commands: rtrb::Producer<AudioCommand>,
         retired_files: rtrb::Consumer<Arc<Vec<f32>>>,
         pub(crate) telemetry: rtrb::Consumer<TelemetryBlock>,
@@ -332,8 +322,7 @@ mod backend {
 
     impl Drop for AudioOutput {
         fn drop(&mut self) {
-            self.node.set_onaudioprocess(None);
-            let _ = self.node.disconnect();
+            rackkit_stop_audio_worklet(&self.worklet_handle);
             let _ = self.ctx.close();
         }
     }
@@ -374,7 +363,7 @@ mod backend {
     }
 
     impl AudioOutput {
-        #[allow(clippy::needless_pass_by_value)]
+        #[allow(clippy::needless_pass_by_value, clippy::unnecessary_wraps)]
         pub(crate) fn start(
             handle: OutputDeviceHandle,
             info: AudioConfigInfo,
@@ -403,50 +392,28 @@ mod backend {
                 current_file: None,
             };
 
-            let buf_frames = web_audio_buffer_frames();
-            let node = handle
-                .ctx
-                .create_script_processor_with_buffer_size_and_number_of_input_channels_and_number_of_output_channels(
-                    buf_frames,
-                    0,
-                    2,
-                )
-                .map_err(|e| format!("could not create Web Audio ScriptProcessorNode: {e:?}"))?;
+            let mobile = rackkit_is_mobile();
+            let mut interleaved = vec![0.0_f32; 2048 * 2];
 
-            let mut interleaved = vec![0.0_f32; buf_frames as usize * 2];
-            let mut left = vec![0.0_f32; buf_frames as usize];
-            let mut right = vec![0.0_f32; buf_frames as usize];
-
-            let closure = Closure::wrap(Box::new(move |ev: AudioProcessingEvent| {
+            let closure = Closure::wrap(Box::new(move |frames: u32| -> Float32Array {
                 let cb_start = Instant::now();
-                let Ok(out_buf) = ev.output_buffer() else {
-                    return;
-                };
-                let frames = out_buf.length() as usize;
-                if interleaved.len() < frames * 2 {
-                    interleaved.resize(frames * 2, 0.0);
-                    left.resize(frames, 0.0);
-                    right.resize(frames, 0.0);
+                let frames = (frames as usize).clamp(128, 4096);
+                let len = frames * 2;
+                if interleaved.len() < len {
+                    interleaved.resize(len, 0.0);
                 }
-                state.render(&mut interleaved[..frames * 2], |s| s);
-                for f in 0..frames {
-                    left[f] = interleaved[f * 2];
-                    right[f] = interleaved[f * 2 + 1];
-                }
-                let _ = out_buf.copy_to_channel(&left[..frames], 0);
-                if out_buf.number_of_channels() > 1 {
-                    let _ = out_buf.copy_to_channel(&right[..frames], 1);
-                }
+                state.render(&mut interleaved[..len], |s| s);
+                let out = Float32Array::from(&interleaved[..len]);
                 rackkit_perf_audio(cb_start.elapsed().as_secs_f32() * 1000.0);
-            }) as Box<dyn FnMut(AudioProcessingEvent)>);
+                out
+            }) as Box<dyn FnMut(u32) -> Float32Array>);
 
-            node.set_onaudioprocess(Some(closure.as_ref().unchecked_ref()));
-            node.connect_with_audio_node(&handle.ctx.destination())
-                .map_err(|e| format!("could not connect Web Audio destination: {e:?}"))?;
+            let worklet_handle =
+                rackkit_start_audio_worklet(&handle.ctx, mobile, closure.as_ref().unchecked_ref());
 
             Ok(Self {
                 ctx: handle.ctx,
-                node,
+                worklet_handle,
                 _closure: closure,
                 commands: cmd_tx,
                 retired_files: file_ret_rx,

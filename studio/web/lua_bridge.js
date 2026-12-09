@@ -87,6 +87,7 @@ end
 `;
 
 let luaWasmModule = null;
+const workletModuleLoaded = new WeakMap();
 const pendingPickedFiles = [];
 let lastPickedBytes = null;
 const pendingDecodedAudio = [];
@@ -133,6 +134,130 @@ export function rackkitIsMobile() {
     typeof matchMedia === "function" &&
     matchMedia("(pointer: coarse)").matches
   );
+}
+
+/**
+ * Starts a jitter-buffered AudioWorklet output node (falling back to ScriptProcessorNode
+ * only on browsers/origins without AudioWorklet).
+ */
+export function rackkitStartAudioWorklet(ctx, isMobile, renderChunkCb) {
+  const handle = {
+    stopped: false,
+    ctx,
+    workletNode: null,
+    fallbackNode: null,
+    unlockHandler: null,
+  };
+
+  // Unlock suspended AudioContext directly inside native touch/pointer gestures on mobile.
+  const unlock = () => {
+    if (handle.stopped) return;
+    if (ctx.state === "suspended") {
+      ctx.resume().catch(() => {});
+    }
+  };
+  handle.unlockHandler = unlock;
+  if (typeof window !== "undefined") {
+    window.addEventListener("pointerdown", unlock, { passive: true });
+    window.addEventListener("touchstart", unlock, { passive: true });
+    window.addEventListener("keydown", unlock, { passive: true });
+  }
+
+  const startFallback = () => {
+    if (handle.stopped) return;
+    const bufFrames = isMobile ? 2048 : 512;
+    const node = ctx.createScriptProcessor(bufFrames, 0, 2);
+    const left = new Float32Array(bufFrames);
+    const right = new Float32Array(bufFrames);
+    node.onaudioprocess = (ev) => {
+      if (handle.stopped) return;
+      const out = ev.outputBuffer;
+      const frames = out.length;
+      const pcm = renderChunkCb(frames);
+      if (!(pcm instanceof Float32Array)) return;
+      for (let i = 0; i < frames; i++) {
+        left[i] = pcm[i << 1];
+        right[i] = pcm[(i << 1) + 1];
+      }
+      out.copyToChannel(left.subarray(0, frames), 0);
+      if (out.numberOfChannels > 1) {
+        out.copyToChannel(right.subarray(0, frames), 1);
+      }
+    };
+    node.connect(ctx.destination);
+    handle.fallbackNode = node;
+  };
+
+  if (!ctx.audioWorklet || typeof AudioWorkletNode === "undefined") {
+    startFallback();
+    return handle;
+  }
+
+  const ver = globalThis.__rackkit_asset_ver;
+  const workletUrl = ver
+    ? `./audio_worklet.js?v=${encodeURIComponent(ver)}`
+    : "./audio_worklet.js";
+
+  let modPromise = workletModuleLoaded.get(ctx);
+  if (!modPromise) {
+    modPromise = ctx.audioWorklet.addModule(workletUrl);
+    workletModuleLoaded.set(ctx, modPromise);
+  }
+
+  modPromise
+    .then(() => {
+      if (handle.stopped) return;
+      const targetFrames = isMobile ? 6144 : 1536;
+      const chunkFrames = isMobile ? 1024 : 512;
+      const node = new AudioWorkletNode(ctx, "rackkit-output", {
+        numberOfInputs: 0,
+        numberOfOutputs: 1,
+        outputChannelCount: [2],
+        processorOptions: { targetFrames, chunkFrames },
+      });
+      node.port.onmessage = (ev) => {
+        if (handle.stopped) return;
+        const msg = ev.data;
+        if (!msg || msg.type !== "need") return;
+        const pcm = renderChunkCb(msg.frames);
+        if (pcm instanceof Float32Array) {
+          node.port.postMessage({ type: "pcm", data: pcm }, [pcm.buffer]);
+        }
+      };
+      node.connect(ctx.destination);
+      handle.workletNode = node;
+    })
+    .catch((err) => {
+      console.warn("AudioWorklet unavailable, falling back to ScriptProcessorNode:", err);
+      startFallback();
+    });
+
+  return handle;
+}
+
+export function rackkitStopAudioWorklet(handle) {
+  if (!handle) return;
+  handle.stopped = true;
+  if (typeof window !== "undefined" && handle.unlockHandler) {
+    window.removeEventListener("pointerdown", handle.unlockHandler);
+    window.removeEventListener("touchstart", handle.unlockHandler);
+    window.removeEventListener("keydown", handle.unlockHandler);
+  }
+  if (handle.workletNode) {
+    try {
+      handle.workletNode.port.onmessage = null;
+      handle.workletNode.port.postMessage({ type: "stop" });
+      handle.workletNode.disconnect();
+    } catch (_) {}
+    handle.workletNode = null;
+  }
+  if (handle.fallbackNode) {
+    try {
+      handle.fallbackNode.onaudioprocess = null;
+      handle.fallbackNode.disconnect();
+    } catch (_) {}
+    handle.fallbackNode = null;
+  }
 }
 
 /**
@@ -303,6 +428,8 @@ export async function initLuaBridge(wasmUri = "./vendor/wasmoon/glue.wasm") {
   globalThis.rackkit_perf_frame = rackkitPerfFrame;
   globalThis.rackkit_perf_audio = rackkitPerfAudio;
   globalThis.rackkit_is_mobile = rackkitIsMobile;
+  globalThis.rackkit_start_audio_worklet = rackkitStartAudioWorklet;
+  globalThis.rackkit_stop_audio_worklet = rackkitStopAudioWorklet;
 }
 
 /**

@@ -115,8 +115,14 @@
 
   <script src="./vendor/wasmoon/index.js"></script>
   <script type="module">
-    import { initLuaBridge } from "./lua_bridge.js";
-    import initWasm, { start_rackkit_studio } from "./pkg/rackkit_studio.js";
+    const ASSET_VER = "__RACKKIT_BUILD__";
+    const verQuery = ASSET_VER.startsWith("__") ? "" : `?v=${encodeURIComponent(ASSET_VER)}`;
+    globalThis.__rackkit_asset_ver = ASSET_VER.startsWith("__") ? "" : ASSET_VER;
+
+    const { initLuaBridge } = await import(`./lua_bridge.js${verQuery}`);
+    const wasmMod = await import(`./pkg/rackkit_studio.js${verQuery}`);
+    const initWasm = wasmMod.default;
+    const start_rackkit_studio = wasmMod.start_rackkit_studio;
 
     const statusEl = document.getElementById("loading_status");
     const overlayEl = document.getElementById("loading_overlay");
@@ -134,10 +140,10 @@
     async function boot() {
       try {
         statusEl.textContent = "Initializing Lua 5.4 WASM runtime…";
-        await initLuaBridge("./vendor/wasmoon/glue.wasm");
+        await initLuaBridge(`./vendor/wasmoon/glue.wasm${verQuery}`);
 
         statusEl.textContent = "Loading rackkit-studio DSP & WebGL2 engine…";
-        await initWasm();
+        await initWasm({ module_or_path: `./pkg/rackkit_studio_bg.wasm${verQuery}` });
 
         statusEl.textContent = "Mounting studio…";
         await start_rackkit_studio("rackkit_canvas");
