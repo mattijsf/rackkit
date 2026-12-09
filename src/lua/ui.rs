@@ -23,8 +23,24 @@ pub enum Widget {
         /// What to say of it here, in place of the parameter's help.
         help: Option<String>,
     },
+    /// A vertical fader for a numeric parameter (e.g. a graphic EQ band or channel strip).
+    Fader {
+        /// The parameter, by its place.
+        param: usize,
+        /// What to call it here, in place of the parameter's name.
+        label: Option<String>,
+        /// What to say of it here, in place of the parameter's help.
+        help: Option<String>,
+    },
     /// A line of text.
     Label(String),
+    /// Controls or groups laid out side-by-side horizontally.
+    Row {
+        /// What it holds, left to right.
+        items: Vec<Widget>,
+        /// What to say of the row.
+        help: Option<String>,
+    },
     /// Controls that belong together, under a title when it has one.
     Group {
         /// The title.
@@ -36,6 +52,8 @@ pub enum Widget {
         enabled_by: Option<usize>,
         /// What to say of the group.
         help: Option<String>,
+        /// Whether the group starts collapsed when the host supports collapsible groups.
+        collapsed: bool,
     },
 }
 
@@ -53,17 +71,22 @@ pub(super) fn widgets(described: &Table, params: &[Param]) -> Result<Vec<Widget>
 pub(super) fn switched(widgets: &[Widget]) -> Vec<(String, usize)> {
     let mut found = Vec::new();
     for widget in widgets {
-        if let Widget::Group {
-            name,
-            items,
-            enabled_by,
-            ..
-        } = widget
-        {
-            if let Some(by) = enabled_by {
-                found.push((name.clone().unwrap_or_default(), *by));
+        match widget {
+            Widget::Group {
+                name,
+                items,
+                enabled_by,
+                ..
+            } => {
+                if let Some(by) = enabled_by {
+                    found.push((name.clone().unwrap_or_default(), *by));
+                }
+                found.extend(switched(items));
             }
-            found.extend(switched(items));
+            Widget::Row { items, .. } => {
+                found.extend(switched(items));
+            }
+            _ => {}
         }
     }
     found
@@ -94,28 +117,54 @@ fn widget(kind: &str, entry: &Table, params: &[Param]) -> Result<Widget, String>
             let (label, help) = options(entry, &["label", "help"], kind)?;
             Ok(Widget::Control { param, label, help })
         }
+        "fader" => {
+            let param = drawn(entry.get::<Value>("param").ok(), "slider", "fader", params)?;
+            let (label, help) = options(entry, &["label", "help"], kind)?;
+            Ok(Widget::Fader { param, label, help })
+        }
         "label" => {
             let said = text(entry, "text").ok_or("label takes the text to show")?;
             let (label, _) = options(entry, &["label"], kind)?;
             Ok(Widget::Label(label.unwrap_or(said)))
         }
+        "row" => {
+            let Ok(Value::Table(list)) = entry.get::<Value>("items") else {
+                return Err("row takes a table of widgets".into());
+            };
+            let (_, help) = options(entry, &["help"], kind)?;
+            Ok(Widget::Row {
+                items: items(&list, params)?,
+                help,
+            })
+        }
         "group" => {
             let Ok(Value::Table(list)) = entry.get::<Value>("items") else {
                 return Err("group takes a name and a table of widgets".into());
             };
-            let (label, help) = options(entry, &["label", "help", "enabledBy"], kind)?;
-            let by = match entry.get::<Value>("opts") {
-                Ok(Value::Table(opts)) => match opts.get::<Value>("enabledBy") {
-                    Ok(Value::Nil) | Err(_) => None,
-                    Ok(by) => Some(drawn(Some(by), "toggle", "enabledBy", params)?),
-                },
-                _ => None,
+            let (label, help) = options(entry, &["label", "help", "enabledBy", "collapsed"], kind)?;
+            let (by, collapsed) = match entry.get::<Value>("opts") {
+                Ok(Value::Table(opts)) => {
+                    let by = match opts.get::<Value>("enabledBy") {
+                        Ok(Value::Nil) | Err(_) => None,
+                        Ok(by) => Some(drawn(Some(by), "toggle", "enabledBy", params)?),
+                    };
+                    let collapsed = match opts.get::<Value>("collapsed") {
+                        Ok(Value::Nil) | Err(_) => false,
+                        Ok(Value::Boolean(b)) => b,
+                        Ok(_) => {
+                            return Err("group option 'collapsed' must be true or false".into());
+                        }
+                    };
+                    (by, collapsed)
+                }
+                _ => (None, false),
             };
             Ok(Widget::Group {
                 name: label.or_else(|| text(entry, "name")),
                 items: items(&list, params)?,
                 enabled_by: by,
                 help,
+                collapsed,
             })
         }
         other => Err(format!("\"{other}\" is not a widget")),

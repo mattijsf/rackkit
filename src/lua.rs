@@ -45,14 +45,14 @@
 //! only; 256 KiB max source, 64 MiB memory cap, 3 s timeout) and defines:
 //!
 //! - `plugin { id, name, version, author?, about?, api? }` — required metadata (`api = 1`).
-//! - `param.number { id, name?, min?, max?, default, smooth?, unit?, help?, display? }`,
+//! - `param.number { id, name?, min?, max?, default, smooth?, unit?, taper?, help?, display? }`,
 //!   `param.toggle { id, name?, default, smooth?, help? }`,
 //!   `param.choice { id, name?, options, default, help? }` — controls whose handles can be wired
-//!   directly into `g.*` nodes and `ui` widgets.
+//!   directly into `g.*` nodes and `ui` widgets (`taper` is `"linear"` or `"log"` when `min > 0`).
 //! - `presets { { name = "...", values = { id = val, ... } }, ... }` — optional named presets.
-//! - `ui { slider(p, opts?), toggle(p, opts?), choice(p, opts?), label(text), group(title, items, opts?) }` —
+//! - `ui { slider(p, opts?), fader(p, opts?), toggle(p, opts?), choice(p, opts?), label(text), row(items, opts?), group(title, items, opts?) }` —
 //!   optional declarative layout (`group` accepts `enabledBy = toggleParam`, which must be read by
-//!   the graph).
+//!   the graph, and `collapsed = true`).
 //! - `function build(g, ctx)` — receives `ctx = { sampleRate, channels }` and returns a 0-indexed
 //!   table `{ [0] = node, ... }` with one output per channel. `Plugin::load` validates builds at
 //!   44 100, 48 000, and 22 050 Hz (stereo).
@@ -130,6 +130,16 @@ pub enum Kind {
     Toggle,
 }
 
+/// How a numeric slider maps travel onto its `[min, max]` range.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Taper {
+    /// Uniform spacing across `[min, max]` (default).
+    #[default]
+    Linear,
+    /// Logarithmic spacing across `[min, max]` (requires `min > 0`, ideal for frequencies and Q).
+    Log,
+}
+
 /// A control of a plug-in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Param {
@@ -149,6 +159,8 @@ pub struct Param {
     pub smooth_ms: f32,
     /// The unit its value is read in; empty for a bare number.
     pub unit: String,
+    /// Slider travel mapping (`Linear` or `Log`).
+    pub taper: Taper,
     /// What the control does, for a tooltip.
     pub help: String,
     /// What the value is multiplied by to be shown.
@@ -421,6 +433,7 @@ fn params(described: &Table) -> Result<Vec<Param>, String> {
             default: 0.0,
             smooth_ms: number(&t, "smooth").unwrap_or(DEFAULT_SMOOTH_MS).max(0.0),
             unit,
+            taper: Taper::Linear,
             help: text(&t, "help").unwrap_or_default(),
             scale: display
                 .as_ref()
@@ -445,6 +458,24 @@ fn params(described: &Table) -> Result<Vec<Param>, String> {
                     return Err(format!(
                         "parameter \"{id}\": its default is outside its min and max"
                     ));
+                }
+                if let Some(taper) = text(&t, "taper") {
+                    match taper.as_str() {
+                        "linear" => param.taper = Taper::Linear,
+                        "log" => {
+                            if param.min <= 0.0 {
+                                return Err(format!(
+                                    "parameter \"{id}\": log taper needs min above 0"
+                                ));
+                            }
+                            param.taper = Taper::Log;
+                        }
+                        other => {
+                            return Err(format!(
+                                "parameter \"{id}\": taper is \"{other}\"; it is one of linear, log"
+                            ));
+                        }
+                    }
                 }
             }
             "toggle" => {

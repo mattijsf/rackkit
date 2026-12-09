@@ -2,7 +2,7 @@
 
 //! The layout a plug-in asks for with `ui { }`: what is read from it, and what is refused.
 
-use rackkit::lua::{Plugin, Widget};
+use rackkit::lua::{Plugin, Taper, Widget};
 
 /// A plug-in with `body` between its `plugin` block and a `build` whose every channel is
 /// `out`, a Lua expression over `g`, the channel `c` and the body's locals.
@@ -63,6 +63,7 @@ fn widgets_keep_their_order_and_a_group_holds_what_is_in_it() {
         items,
         enabled_by: None,
         help: help.map(str::to_string),
+        collapsed: false,
     };
     let renamed = Widget::Control {
         param: 0,
@@ -118,6 +119,7 @@ fn a_widget_draws_only_its_own_kind_of_parameter() {
     "#;
     for (ui, why) in [
         ("slider(b)", "slider cannot draw 'b', which is a toggle"),
+        ("fader(b)", "fader cannot draw 'b', which is a toggle"),
         ("toggle(m)", "toggle cannot draw 'm', which is a choice"),
         ("choice(a)", "choice cannot draw 'a', which is a number"),
         ("slider(7)", "slider needs a parameter"),
@@ -197,4 +199,58 @@ fn the_example_with_a_layout_loads_as_written() {
             ("Resonance".to_string(), 3, Some(2))
         ]
     );
+}
+
+#[test]
+fn faders_rows_collapsed_groups_and_log_taper_parse_and_validate() {
+    let loaded = plugin(
+        r#"
+        local freq = param.number { id = "freq", min = 20, max = 20000, default = 1000, taper = "log" }
+        local gain = param.number { id = "gain", min = -12, max = 12, default = 0 }
+        ui {
+          row({ fader(gain, { label = "1k" }) }, { help = "Band strip" }),
+          group("Advanced", { slider(freq) }, { collapsed = true }),
+        }
+        "#,
+        "g.input(c)",
+    )
+    .expect("valid fader, row, collapsed group, and log taper");
+
+    assert_eq!(loaded.params[0].taper, Taper::Log);
+    assert_eq!(loaded.params[1].taper, Taper::Linear);
+    assert_eq!(
+        loaded.ui,
+        [
+            Widget::Row {
+                items: vec![Widget::Fader {
+                    param: 1,
+                    label: Some("1k".into()),
+                    help: None,
+                }],
+                help: Some("Band strip".into()),
+            },
+            Widget::Group {
+                name: Some("Advanced".into()),
+                items: vec![control(0)],
+                enabled_by: None,
+                help: None,
+                collapsed: true,
+            },
+        ]
+    );
+
+    // Invalid log taper (min <= 0), unknown taper word, and non-boolean collapsed are refused.
+    assert!(refusal(
+        r#"local a = param.number { id = "a", min = 0, max = 10, default = 1, taper = "log" }"#
+    )
+    .contains("min above 0"));
+    assert!(refusal(
+        r#"local a = param.number { id = "a", min = 1, max = 10, default = 1, taper = "cubic" }"#
+    )
+    .contains("cubic"));
+    assert!(refusal(
+        r#"local a = param.number { id = "a", default = 0 }
+               ui { group("G", { slider(a) }, { collapsed = "yes" }) }"#
+    )
+    .contains("collapsed"));
 }

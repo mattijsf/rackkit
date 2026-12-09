@@ -28,9 +28,11 @@ function presets(t) A.presets = t end
 -- the layout: written down, with the kind of every widget
 function ui(t) A.ui = t end
 function slider(p, opts) return { widget = "slider", param = p, opts = opts } end
+function fader(p, opts) return { widget = "fader", param = p, opts = opts } end
 function toggle(p, opts) return { widget = "toggle", param = p, opts = opts } end
 function choice(p, opts) return { widget = "choice", param = p, opts = opts } end
 function label(text, opts) return { widget = "label", text = text, opts = opts } end
+function row(items, opts) return { widget = "row", items = items, opts = opts } end
 function group(name, items, opts) return { widget = "group", name = name, items = items, opts = opts } end
 
 -- the graph
