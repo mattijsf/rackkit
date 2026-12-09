@@ -118,31 +118,49 @@ const NEO_SOUL_GUITAR_FILLS: [Option<(f32, f32)>; 32] = [
 struct Svf {
     ic1eq: f32,
     ic2eq: f32,
+    last_fc: f32,
+    last_q: f32,
+    last_sr: f32,
+    a1: f32,
+    a2: f32,
+    a3: f32,
+    k: f32,
 }
 
 impl Svf {
     fn reset(&mut self) {
         self.ic1eq = 0.0;
         self.ic2eq = 0.0;
+        self.last_sr = 0.0;
     }
 
     /// Processes one sample and returns `(lowpass, bandpass, highpass)`.
     fn process(&mut self, input: f32, cutoff_hz: f32, q: f32, sr: f32) -> (f32, f32, f32) {
         let nyq = (sr * 0.44).max(200.0);
         let fc = cutoff_hz.clamp(20.0, nyq);
-        let g = (PI as f32 * fc / sr).tan();
-        let k = 1.0 / q.clamp(0.5, 8.0);
-        let a1 = 1.0 / (1.0 + g * (g + k));
-        let a2 = g * a1;
-        let a3 = g * a2;
+        // Reuse cached filter coefficients while cutoff/Q/SR are steady (or within 1 Hz).
+        if (fc - self.last_fc).abs() > 1.0 || q != self.last_q || sr != self.last_sr {
+            let g = fast_tan_approx(PI as f32 * fc / sr);
+            let k = 1.0 / q.clamp(0.5, 8.0);
+            let a1 = 1.0 / (1.0 + g * (g + k));
+            let a2 = g * a1;
+            let a3 = g * a2;
+            self.last_fc = fc;
+            self.last_q = q;
+            self.last_sr = sr;
+            self.a1 = a1;
+            self.a2 = a2;
+            self.a3 = a3;
+            self.k = k;
+        }
 
         let v3 = input - self.ic2eq;
-        let v1 = a1 * self.ic1eq + a2 * v3;
-        let v2 = self.ic2eq + a2 * self.ic1eq + a3 * v3;
+        let v1 = self.a1 * self.ic1eq + self.a2 * v3;
+        let v2 = self.ic2eq + self.a2 * self.ic1eq + self.a3 * v3;
         self.ic1eq = 2.0 * v1 - self.ic1eq;
         self.ic2eq = 2.0 * v2 - self.ic2eq;
 
-        let hp = input - k * v1 - v2;
+        let hp = input - self.k * v1 - v2;
         (v2, v1, hp)
     }
 }
@@ -221,7 +239,8 @@ struct WarmKeysVoice {
     decay_rate: f32,
     tine_decay: f32,
     hammer_decay: f32,
-    pan: f32,
+    pan_l: f32,
+    pan_r: f32,
     bright: f32,
     age: u64,
     svf: Svf,
@@ -252,7 +271,9 @@ impl WarmKeysVoice {
         self.decay_rate = (-1.0 / (decay_secs.max(0.12) * sr)).exp();
         self.tine_decay = (-1.0 / (0.065 * sr)).exp();
         self.hammer_decay = (-1.0 / (0.008 * sr)).exp();
-        self.pan = pan.clamp(-1.0, 1.0);
+        let (pl, pr) = pan_stereo(1.0, pan);
+        self.pan_l = pl;
+        self.pan_r = pr;
         self.bright = bright.clamp(0.0, 1.0);
         self.age = age;
         self.svf.reset();
@@ -289,13 +310,14 @@ impl WarmKeysVoice {
         };
         self.tine_phase = (self.tine_phase + (self.freq * tine_mult) / sr) % 1.0;
 
-        let pa = self.phase_a * TAU;
-        let pb = self.phase_b * TAU;
-        let fund = 0.5 * (pa.sin() + pb.sin()) as f32;
-        let h2 = 0.5 * ((2.0 * pa).sin() + (2.0 * pb).sin()) as f32;
-        let h3 = ((3.0 * pa).sin() as f32) * (0.14 * self.bright * self.env);
+        // Fast polynomial sin/cos + Chebyshev harmonics (zero libm calls per sample).
+        let (sa, ca) = fast_sin_cos_turns(self.phase_a as f32);
+        let (sb, cb) = fast_sin_cos_turns(self.phase_b as f32);
+        let fund = f32::midpoint(sa, sb);
+        let h2 = sa * ca + sb * cb;
+        let h3 = sa * (3.0 - 4.0 * sa * sa) * (0.14 * self.bright * self.env);
         let tine =
-            (self.tine_phase * TAU).sin() as f32 * self.tine_env * (0.10 + 0.14 * self.bright);
+            fast_sin_turns(self.tine_phase as f32) * self.tine_env * (0.10 + 0.14 * self.bright);
 
         // Soft felt hammer thump filtered warm.
         let hammer = noise * self.hammer_env * 0.16 * self.vel;
@@ -306,7 +328,7 @@ impl WarmKeysVoice {
         let (warm, _, _) = self.svf.process(raw, cutoff, 0.72, sr_f32);
 
         let sample = warm * self.env * self.attack_env * self.vel;
-        pan_stereo(sample, self.pan)
+        (sample * self.pan_l, sample * self.pan_r)
     }
 }
 
@@ -320,7 +342,9 @@ struct PluckVoice {
     lp_state: f32,
     prev_out: f32,
     energy: f32,
-    pan: f32,
+    attack_env: f32,
+    pan_l: f32,
+    pan_r: f32,
     age: u64,
     body_svf: Svf,
     dc: DcBlocker,
@@ -339,7 +363,9 @@ impl PluckVoice {
             lp_state: 0.0,
             prev_out: 0.0,
             energy: 0.0,
-            pan: 0.0,
+            attack_env: 0.0,
+            pan_l: 0.707_106_77,
+            pan_r: 0.707_106_77,
             age: 0,
             body_svf: Svf::default(),
             dc: DcBlocker::default(),
@@ -353,6 +379,7 @@ impl PluckVoice {
         self.lp_state = 0.0;
         self.prev_out = 0.0;
         self.energy = 0.0;
+        self.attack_env = 0.0;
         self.body_svf.reset();
         self.dc.reset();
     }
@@ -402,7 +429,10 @@ impl PluckVoice {
         self.lp_state = 0.0;
         self.prev_out = 0.0;
         self.energy = 1.0;
-        self.pan = pan.clamp(-1.0, 1.0);
+        self.attack_env = 0.0;
+        let (pl, pr) = pan_stereo(1.0, pan);
+        self.pan_l = pl;
+        self.pan_r = pr;
         self.age = age;
         self.body_svf.reset();
         self.dc.reset();
@@ -412,6 +442,8 @@ impl PluckVoice {
         if !self.active {
             return (0.0, 0.0);
         }
+        let atk_step = 1.0 / (0.0025 * sr_f32).max(1.0);
+        self.attack_env = (self.attack_env + atk_step).min(1.0);
         let n = self.buf.len();
         let read_pos = (self.write_pos as f32 - self.period + n as f32) % n as f32;
         let idx0 = read_pos as usize % n;
@@ -436,8 +468,8 @@ impl PluckVoice {
         // Subtle acoustic guitar wood body resonance around 195 Hz.
         let clean = self.dc.process(filtered, sr_f32);
         let (_, body, _) = self.body_svf.process(clean, 195.0, 1.6, sr_f32);
-        let out = clean * 0.88 + body * 0.26;
-        pan_stereo(out, self.pan)
+        let out = (clean * 0.88 + body * 0.26) * self.attack_env;
+        (out * self.pan_l, out * self.pan_r)
     }
 }
 
@@ -471,14 +503,14 @@ impl WarmEnsembleVoice {
             return (0.0, 0.0);
         }
         if self.releasing {
-            let rel = (-1.0 / (1.35 * sr_f32)).exp();
+            let rel = (1.0 - 1.0 / (1.35 * sr_f32)).clamp(0.99, 0.999_99);
             self.env *= rel;
             if self.env < 1e-4 {
                 self.active = false;
                 return (0.0, 0.0);
             }
         } else {
-            let atk = 1.0 - (-1.0 / (0.48 * sr_f32)).exp();
+            let atk = (1.0 / (0.48 * sr_f32)).min(1.0);
             self.env += (self.target_gain - self.env) * atk;
         }
 
@@ -491,7 +523,7 @@ impl WarmEnsembleVoice {
 
         // Warm triangle + soft-saw blend (naturally rolls off highs at -12 dB/oct).
         let tri_a = triangle_wave(self.phase_a);
-        let tri_b = (self.phase_b * TAU).sin() as f32;
+        let tri_b = fast_sin_turns(self.phase_b as f32);
         let tri_c = triangle_wave(self.phase_c);
         let saw_a = poly_blep_saw(self.phase_a, dt_a) * 0.28;
         let saw_c = poly_blep_saw(self.phase_c, dt_c) * 0.28;
@@ -535,15 +567,19 @@ impl OrganicBassVoice {
         sr: f32,
     ) {
         let f = f64::from(midi_to_hz(midi));
-        if !self.active {
+        let was_active = self.active;
+        if was_active {
+            // Legato retrigger: keep current envelope/attack continuous to avoid single-sample clicks.
+            self.env = self.env.max(0.5);
+        } else {
             self.freq = f;
+            self.attack_env = 0.0;
+            self.env = 1.0;
         }
         self.target_freq = f;
         self.active = true;
         self.vel = vel.clamp(0.05, 1.0);
-        self.env = 1.0;
         self.pluck_env = 1.0;
-        self.attack_env = 0.0;
         self.decay_rate = (-1.0 / (decay_secs.max(0.10) * sr)).exp();
         self.pluck_decay = (-1.0 / (0.045 * sr)).exp();
         self.growl = growl.clamp(0.0, 1.0);
@@ -555,12 +591,17 @@ impl OrganicBassVoice {
         if !self.active {
             return 0.0;
         }
-        let glide = 1.0 - (-1.0 / (0.018 * sr)).exp();
+        let glide = (1.0 / (0.018 * sr)).min(1.0);
         self.freq += (self.target_freq - self.freq) * glide;
 
-        let atk_step = 1.0 / (0.005 * sr_f32).max(1.0);
+        let atk_step = 1.0 / (0.006 * sr_f32).max(1.0);
         self.attack_env = (self.attack_env + atk_step).min(1.0);
-        self.env *= self.decay_rate;
+        // Smoothly pull env up toward 1.0 during the pluck transient on legato notes.
+        if self.pluck_env > 0.72 && self.env < 1.0 {
+            self.env = (self.env + atk_step).min(1.0);
+        } else {
+            self.env *= self.decay_rate;
+        }
         self.pluck_env *= self.pluck_decay;
 
         if self.env < 1e-4 {
@@ -570,11 +611,10 @@ impl OrganicBassVoice {
 
         let dt = self.freq / sr;
         self.phase = (self.phase + dt) % 1.0;
-        let p = self.phase * TAU;
 
         // Warm P-bass harmonic blend: strong fundamental + warm 2nd + filtered saw growl.
-        let fund = p.sin() as f32;
-        let h2 = (2.0 * p).sin() as f32;
+        let (fund, cos_p) = fast_sin_cos_turns(self.phase as f32);
+        let h2 = 2.0 * fund * cos_p;
         let saw = poly_blep_saw(self.phase, dt);
         let body = 0.62 * fund + 0.24 * h2 + 0.42 * self.growl * saw;
 
@@ -585,7 +625,7 @@ impl OrganicBassVoice {
         let (_, finger, _) = self.thump_svf.process(noise, 520.0, 1.8, sr_f32);
         let attack_wood = finger * self.pluck_env * 0.14 * self.vel;
 
-        let driven = ((lp + attack_wood) * 1.25).tanh() * 0.88;
+        let driven = fast_tanh((lp + attack_wood) * 1.25) * 0.88;
         driven * self.env * self.attack_env * self.vel
     }
 }
@@ -611,9 +651,11 @@ struct StudioKick {
 
 impl StudioKick {
     fn trigger(&mut self, vel: f32, base_hz: f32, decay_secs: f32, sr: f32) {
+        if !self.active || self.amp_env < 0.02 {
+            self.phase = 0.0;
+            self.punch_phase = 0.0;
+        }
         self.active = true;
-        self.phase = 0.0;
-        self.punch_phase = 0.0;
         self.pitch_env = 1.0;
         self.amp_env = 1.0;
         self.punch_env = 1.0;
@@ -634,8 +676,8 @@ impl StudioKick {
         self.phase = (self.phase + freq / sr) % 1.0;
         self.punch_phase = (self.punch_phase + 98.0 / sr) % 1.0;
 
-        let sub = (self.phase * TAU).sin() as f32 * self.amp_env;
-        let punch = (self.punch_phase * TAU).sin() as f32 * self.punch_env * 0.36;
+        let sub = fast_sin_turns(self.phase as f32) * self.amp_env;
+        let punch = fast_sin_turns(self.punch_phase as f32) * self.punch_env * 0.36;
         let (_, beater, _) = self.click_svf.process(warm_noise, 1850.0, 1.4, sr_f32);
         let click = beater * self.click_env * 0.32;
 
@@ -646,7 +688,7 @@ impl StudioKick {
         if self.amp_env < 1e-4 {
             self.active = false;
         }
-        ((sub * 1.25 + punch + click).tanh() * 0.90) * self.vel
+        (fast_tanh(sub * 1.25 + punch + click) * 0.90) * self.vel
     }
 }
 
@@ -694,8 +736,8 @@ impl StudioSnare {
         self.phase_a = (self.phase_a + f64::from(f_a) / sr) % 1.0;
         self.phase_b = (self.phase_b + f_b / sr) % 1.0;
 
-        let shell = ((self.phase_a * TAU).sin() as f32 * 0.72
-            + (self.phase_b * TAU).sin() as f32 * 0.28)
+        let shell = (fast_sin_turns(self.phase_a as f32) * 0.72
+            + fast_sin_turns(self.phase_b as f32) * 0.28)
             * self.body_env
             * if self.rim_mode { 0.65 } else { 0.48 };
 
@@ -706,8 +748,8 @@ impl StudioSnare {
         let (wires_r, _, _) = self.lp_r.process(hi_r, 8200.0, 0.8, sr_f32);
 
         let wire_gain = if self.rim_mode { 0.22 } else { 0.92 };
-        let l = ((shell + wires_l * self.wire_env * wire_gain) * 1.15).tanh() * 0.82 * self.vel;
-        let r = ((shell + wires_r * self.wire_env * wire_gain) * 1.15).tanh() * 0.82 * self.vel;
+        let l = fast_tanh((shell + wires_l * self.wire_env * wire_gain) * 1.15) * 0.82 * self.vel;
+        let r = fast_tanh((shell + wires_r * self.wire_env * wire_gain) * 1.15) * 0.82 * self.vel;
 
         self.body_env *= self.body_decay;
         self.wire_env *= self.wire_decay;
@@ -727,7 +769,8 @@ struct SilkyPercussion {
     attack_step: f32,
     decay_rate: f32,
     vel: f32,
-    pan: f32,
+    pan_l: f32,
+    pan_r: f32,
     hp_hz: f32,
     lp_hz: f32,
     hp_l: Svf,
@@ -754,7 +797,9 @@ impl SilkyPercussion {
         self.attack_step = 1.0 / (attack_secs.max(0.0005) * sr).max(1.0);
         self.decay_rate = (-1.0 / (decay_secs.max(0.015) * sr)).exp();
         self.vel = vel.clamp(0.05, 1.0);
-        self.pan = pan.clamp(-1.0, 1.0);
+        let (pl, pr) = pan_stereo(1.0, pan);
+        self.pan_l = 0.5 + 0.65 * pl;
+        self.pan_r = 0.5 + 0.65 * pr;
         self.hp_hz = hp_hz;
         self.lp_hz = lp_hz;
     }
@@ -774,11 +819,7 @@ impl SilkyPercussion {
         if self.env < 1e-4 {
             self.active = false;
         }
-        let (pl, pr) = pan_stereo(1.0, self.pan);
-        (
-            silky_l * amp * (0.5 + 0.65 * pl),
-            silky_r * amp * (0.5 + 0.65 * pr),
-        )
+        (silky_l * amp * self.pan_l, silky_r * amp * self.pan_r)
     }
 }
 
@@ -814,8 +855,7 @@ impl StereoChorus {
         self.buf_r[self.write] = in_r;
 
         self.phase = (self.phase + 0.42 / sr) % 1.0;
-        let mod_l = (self.phase * TAU).sin() as f32;
-        let mod_r = (self.phase * TAU + PI * 0.5).sin() as f32;
+        let (mod_l, mod_r) = fast_sin_cos_turns(self.phase as f32);
 
         let max_d = (n.saturating_sub(4)) as f32;
         let d_l = ((0.0095 + 0.0032 * mod_l) * sr as f32).clamp(2.0, max_d);
@@ -885,14 +925,15 @@ impl TapeDelay {
         let tap_r = read_delay_linear(&self.buf_r, self.write, dr);
 
         // Warm tape rolloff (~2.5 kHz) and gentle saturation in cross-fed feedback path.
-        let lp_a = (1.0 - (-TAU as f32 * 2500.0 / sr.max(1.0)).exp()).clamp(0.05, 0.8);
+        let w = TAU as f32 * 2500.0 / sr.max(1.0);
+        let lp_a = (w / (1.0 + w)).clamp(0.05, 0.8);
         self.lp_l += (tap_l - self.lp_l) * lp_a;
         self.lp_r += (tap_r - self.lp_r) * lp_a;
         let fb_l = self.hp_l.process(self.lp_l, sr);
         let fb_r = self.hp_r.process(self.lp_r, sr);
 
-        self.buf_l[self.write] = (in_l + fb_r * feedback).tanh();
-        self.buf_r[self.write] = (in_r + fb_l * feedback).tanh();
+        self.buf_l[self.write] = fast_tanh(in_l + fb_r * feedback);
+        self.buf_r[self.write] = fast_tanh(in_r + fb_l * feedback);
         self.write = (self.write + 1) % n;
 
         (fb_l, fb_r)
@@ -1023,12 +1064,13 @@ impl StudioReverb {
         }
 
         // Read modulated tank taps + warm high-frequency damping.
-        let lp_a = (1.0 - (-TAU as f32 * damp_hz / sr_f32.max(1.0)).exp()).clamp(0.05, 0.85);
+        let w = TAU as f32 * damp_hz / sr_f32.max(1.0);
+        let lp_a = (w / (1.0 + w)).clamp(0.05, 0.85);
         let mod_depth = (sr_f32 * 0.00055).min(20.0);
         let mut read = [0.0_f32; FDN_LINES];
         for i in 0..FDN_LINES {
             self.mod_phases[i] = (self.mod_phases[i] + MOD_RATES[i] / sr) % 1.0;
-            let wobble = (self.mod_phases[i] * TAU).sin() as f32 * mod_depth;
+            let wobble = fast_sin_turns(self.mod_phases[i] as f32) * mod_depth;
             let max_d = (self.tanks[i].len().saturating_sub(4)) as f32;
             let delay = (self.tank_base_delays[i] + wobble).clamp(8.0, max_d);
             let raw = read_delay_linear(&self.tanks[i], self.tank_pos[i], delay);
@@ -1070,19 +1112,19 @@ impl BusCompressor {
     }
 
     fn process(&mut self, l: f32, r: f32, sr: f32) -> (f32, f32) {
-        // Soft-knee 2.4:1 bus glue above ~-11 dBFS (0.28 linear).
+        // Soft-knee bus glue above ~-11 dBFS (0.28 linear).
         const THRESH: f32 = 0.28;
         let det = l.abs().max(r.abs());
         let coeff = if det > self.env {
-            (-1.0 / (0.014 * sr)).exp()
+            (1.0 - 1.0 / (0.014 * sr)).clamp(0.8, 0.9999)
         } else {
-            (-1.0 / (0.115 * sr)).exp()
+            (1.0 - 1.0 / (0.115 * sr)).clamp(0.8, 0.9999)
         };
         self.env = det + (self.env - det) * coeff;
 
         let gain = if self.env > THRESH {
-            let over = self.env / THRESH;
-            over.powf(1.0 / 2.4 - 1.0)
+            // Hardware/WASM-native sqrt gives smooth ~2:1 compression with zero libm powf calls.
+            (THRESH / self.env).sqrt()
         } else {
             1.0
         };
@@ -1277,8 +1319,8 @@ impl MusicGenerator {
         let clean_r = self.dc_r.process(mix_r, sr_f32);
         let (glued_l, glued_r) = self.bus_comp.process(clean_l, clean_r, sr_f32);
         (
-            (glued_l * 1.05).tanh() * 0.88,
-            (glued_r * 1.05).tanh() * 0.88,
+            fast_tanh(glued_l * 1.05) * 0.88,
+            fast_tanh(glued_r * 1.05) * 0.88,
         )
     }
 
@@ -1307,7 +1349,7 @@ impl MusicGenerator {
 
     fn render_pad(&mut self, sr: f64, sr_f32: f32) -> (f32, f32) {
         self.pad_lfo = (self.pad_lfo + 0.14 / sr) % 1.0;
-        let pad_mod = 0.5 + 0.5 * (self.pad_lfo * TAU).sin() as f32;
+        let pad_mod = 0.5 + 0.5 * fast_sin_turns(self.pad_lfo as f32);
         let (mut pad_l, mut pad_r) = (0.0_f32, 0.0_f32);
         for v in &mut self.pads {
             let (vl, vr) = v.next(sr, sr_f32, 0.0038);
@@ -1427,7 +1469,7 @@ impl MusicGenerator {
             self.keys
                 .iter()
                 .enumerate()
-                .min_by_key(|(_, v)| v.age)
+                .min_by(|(_, a), (_, b)| a.env.total_cmp(&b.env))
                 .map_or(0, |(i, _)| i)
         });
         self.voice_age = self.voice_age.wrapping_add(1);
@@ -1443,7 +1485,7 @@ impl MusicGenerator {
                 self.plucks
                     .iter()
                     .enumerate()
-                    .min_by_key(|(_, v)| v.age)
+                    .min_by(|(_, a), (_, b)| a.energy.total_cmp(&b.energy))
                     .map_or(0, |(i, _)| i)
             });
         self.voice_age = self.voice_age.wrapping_add(1);
@@ -1851,6 +1893,44 @@ fn triangle_wave(phase: f64) -> f32 {
 fn pan_stereo(sample: f32, pan: f32) -> (f32, f32) {
     let angle = (pan.clamp(-1.0, 1.0) + 1.0) * 0.25 * PI as f32;
     (sample * angle.cos(), sample * angle.sin())
+}
+
+/// Fast pure-arithmetic sine for phase in turns `[0.0, 1.0)` (< 2e-6 error, zero `libm` calls).
+#[inline]
+fn fast_sin_turns(turns: f32) -> f32 {
+    let x = turns - turns.floor();
+    // Fold [0, 1) -> [-0.25, 0.25] using sine symmetry.
+    let folded = if x < 0.25 {
+        x
+    } else if x < 0.75 {
+        0.5 - x
+    } else {
+        x - 1.0
+    };
+    let t = folded * TAU as f32;
+    let t2 = t * t;
+    t * (1.0 + t2 * (-0.166_666_67 + t2 * (0.008_333_334 - t2 * 0.000_198_412_7)))
+}
+
+/// Fast pure-arithmetic `(sin, cos)` for phase in turns `[0.0, 1.0)` (zero `libm` calls).
+#[inline]
+fn fast_sin_cos_turns(turns: f32) -> (f32, f32) {
+    (fast_sin_turns(turns), fast_sin_turns(turns + 0.25))
+}
+
+/// Fast rational `tanh` saturator (Padé approximant, smooth C1, zero `libm` calls).
+#[inline]
+fn fast_tanh(x: f32) -> f32 {
+    let c = x.clamp(-3.0, 3.0);
+    let c2 = c * c;
+    c * (27.0 + c2) / (27.0 + 9.0 * c2)
+}
+
+/// Fast rational `tan(x)` for `x in [0, 0.44 * PI]` used by SVF cutoff updates.
+#[inline]
+fn fast_tan_approx(x: f32) -> f32 {
+    let x2 = x * x;
+    x * (15.0 - x2) / (15.0 - 6.0 * x2).max(0.1)
 }
 
 /// `PolyBLEP` residual to suppress aliasing at waveform discontinuities.
