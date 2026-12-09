@@ -64,8 +64,8 @@
 //! `tapIn`/`tapOut` (1-sample feedback), `lfo` (`sine`, `triangle`), `envelope` (`peak`, `rms`),
 //! `noise`, `nlms`, and `spectral` (`side`, `center`, `subtract`, `vocoder`, `gate`).
 //!
-//! For full option tables, ranges, limits, and examples, see
-//! [`docs/lua-effects.md`](https://github.com/mattijsf/rackkit/blob/main/docs/lua-effects.md).
+//! For full option tables, ranges, limits, and examples, see the
+//! [Lua Effects Guide & Reference](https://mattijsf.github.io/rackkit/lua/primitives/).
 
 use std::time::{Duration, Instant};
 

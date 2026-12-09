@@ -1,5 +1,7 @@
 name: Pages
 
+# Publishes the Starlight guide (/), rustdoc API reference (/api/rackkit/),
+# and rackkit-studio WebAssembly workbench (/studio/) to GitHub Pages.
 on:
   push:
     branches: [main]
@@ -8,6 +10,7 @@ on:
       - "src/**"
       - "effects/**"
       - "tests/fixtures/**"
+      - "docs/**"
       - "studio/**"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
@@ -26,6 +29,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           targets: wasm32-unknown-unknown
@@ -33,17 +43,38 @@ jobs:
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: wasm-pack
-      - name: Build studio WebAssembly bundle
+
+      - name: Build Starlight guide and Lua reference
+        working-directory: docs
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Rust API reference (rustdoc)
+        run: |
+          if rustup toolchain install nightly --profile minimal &&
+             RUSTDOCFLAGS="--cfg docsrs" cargo +nightly doc -p rackkit --no-deps --all-features; then
+            echo "API reference built on nightly, as docs.rs builds it"
+          else
+            echo "::warning::nightly could not build the API reference; built on stable"
+            rm -rf target/doc
+            cargo doc -p rackkit --no-deps --all-features
+          fi
+          cp -R target/doc docs/dist/api
+
+      - name: Build rackkit-studio WebAssembly bundle
         run: |
           wasm-pack build studio --target web --release --out-dir web/pkg --no-opt
           rm -f studio/web/pkg/.gitignore
-          touch studio/web/.nojekyll
           short_sha="${GITHUB_SHA::7}"
-          sed -i "s/__RACKKIT_BUILD__/${short_sha}/g" studio/web/index.html
+          cp -R studio/web docs/dist/studio
+          sed -i "s/__RACKKIT_BUILD__/${short_sha}/g" docs/dist/studio/index.html
+          touch docs/dist/.nojekyll
+
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
-          path: studio/web
+          path: docs/dist
 
   deploy:
     needs: build

@@ -1635,6 +1635,13 @@ impl StudioApp {
                     .size(15.0)
                     .color(Color32::from_rgb(92, 224, 184)),
             );
+            ui.hyperlink_to(
+                RichText::new("Docs ↗")
+                    .small()
+                    .color(Color32::from_rgb(138, 162, 188)),
+                "https://mattijsf.github.io/rackkit/",
+            )
+            .on_hover_text("Open rackkit guide & Lua DSP reference");
             ui.separator();
 
             // Play / Pause (fixed width so toggling never shifts the transport row)
@@ -3322,6 +3329,13 @@ impl StudioApp {
             {
                 self.editor_state.show_api_ref = !self.editor_state.show_api_ref;
             }
+            ui.hyperlink_to(
+                RichText::new("Guide ↗")
+                    .small()
+                    .color(Color32::from_rgb(138, 162, 188)),
+                "https://mattijsf.github.io/rackkit/lua/primitives/",
+            )
+            .on_hover_text("Open full Lua DSP primitives reference in browser");
 
             if let Some(path) = &self.slots[slot_idx].path {
                 let short = short_display_path(path);

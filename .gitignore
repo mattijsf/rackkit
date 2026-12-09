@@ -2,3 +2,6 @@
 Cargo.lock
 .DS_Store
 /studio/web/pkg
+/docs/node_modules
+/docs/dist
+/docs/.astro

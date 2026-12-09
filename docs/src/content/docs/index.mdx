@@ -1,0 +1,40 @@
+---
+title: rackkit
+description: Write audio effects in Lua. Run them as compiled, zero-GC Rust DSP.
+template: splash
+hero:
+  tagline: Write audio effects in sandboxed Lua. Compile them once into a flat, zero-allocation Rust DSP graph that runs on desktop, mobile, and WebAssembly.
+  actions:
+    - text: Get started
+      link: /rackkit/getting-started/
+      icon: right-arrow
+    - text: Launch Studio
+      link: /rackkit/studio/
+      icon: rocket
+      variant: secondary
+    - text: View on GitHub
+      link: https://github.com/mattijsf/rackkit
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid } from "@astrojs/starlight/components";
+
+<CardGrid>
+  <Card title="Zero Lua on the audio thread" icon="rocket">
+    Scripts run once at load/build time inside a sandboxed Lua 5.4 VM (no files, no `require`,
+    memory and time limits) and compile into a flat Rust instruction stream.
+  </Card>
+  <Card title="25 built-in DSP primitives" icon="puzzle">
+    Biquad and one-pole filters, modulated delays and taps, feedback loops, LFOs, envelope
+    followers, soft clipping, adaptive NLMS cancellation, and overlap-add STFT spectral DSP.
+  </Card>
+  <Card title="Lock-free real-time rack" icon="setting">
+    `Rack` and `RackVoice` communicate over an SPSC ring buffer for click-free effect swapping,
+    bypass crossfades, and smoothed parameter updates with zero audio-thread allocations.
+  </Card>
+  <Card title="Interactive Studio workbench" icon="laptop">
+    Author, inspect live inline signal probes, run multi-rate verification, and audition effects
+    directly in your browser in [rackkit-studio](/rackkit/studio/).
+  </Card>
+</CardGrid>

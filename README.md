@@ -6,7 +6,7 @@
 
 **Write audio effects in Lua. Run them as compiled, zero-GC Rust DSP.**
 
-Try the interactive browser workbench: **[mattijsf.github.io/rackkit](https://mattijsf.github.io/rackkit/)** · Read the **[Lua Effects Guide & Reference](docs/lua-effects.md)**
+Read the **[Guide & Lua Reference](https://mattijsf.github.io/rackkit/)** · Try the **[Interactive Browser Studio](https://mattijsf.github.io/rackkit/studio/)**
 
 `rackkit` is a cross-platform, real-time audio DSP graph engine and effects rack scripted in sandboxed Lua.
 
@@ -55,7 +55,7 @@ engine.run(&mut samples);
 
 For a multi-effect chain with live parameter changes across UI and audio threads, use `rackkit::rack::Rack` and `Rack::connect(sample_rate) -> RackVoice`.
 
-See **[docs/lua-effects.md](docs/lua-effects.md)** for the full Lua effect authoring guide, parameter & UI schema, sandbox limits, and complete reference for all 25 `g.*` DSP primitives.
+See the **[Lua Effects Guide & Reference](https://mattijsf.github.io/rackkit/lua/primitives/)** for the full parameter & UI schema, sandbox limits, and all 25 `g.*` DSP primitives.
 
 ## Feature flags
 
@@ -94,7 +94,7 @@ cargo run --release --example effectcost -- effects
 
 ## `rackkit-studio` (interactive authoring & testing GUI)
 
-Try it in the browser (client-side WebAssembly + Lua 5.4): **[mattijsf.github.io/rackkit](https://mattijsf.github.io/rackkit/)**
+Try it in the browser (client-side WebAssembly + Lua 5.4): **[mattijsf.github.io/rackkit/studio](https://mattijsf.github.io/rackkit/studio/)**
 
 The workspace includes [`studio/`](studio/) (`rackkit-studio`), a desktop & WebAssembly workbench for authoring, verifying, and auditioning `.lua` effects without pulling GUI or audio-device dependencies into the core `rackkit` crate:
 

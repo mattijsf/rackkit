@@ -1,0 +1,12 @@
+/* Match rackkit-studio's dark teal accent palette while keeping light mode crisp. */
+:root {
+  --sl-color-accent-low: #0f2f29;
+  --sl-color-accent: #279c7c;
+  --sl-color-accent-high: #9ef0d6;
+}
+
+:root[data-theme="light"] {
+  --sl-color-accent-low: #d6f5eb;
+  --sl-color-accent: #177960;
+  --sl-color-accent-high: #0c3d31;
+}
