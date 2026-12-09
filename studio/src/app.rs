@@ -2979,26 +2979,7 @@ impl StudioApp {
 
             if let Some(stats) = &self.slots[slot_idx].stats {
                 ui.separator();
-                let (instr_label, instr_color, instr_tip) =
-                    if stats.instrs >= 400 && stats.block == 1 {
-                        (
-                            format!("⚠ {} instrs (heavy)", stats.instrs),
-                            Color32::from_rgb(245, 128, 104),
-                            "Very heavy frame-by-frame (block=1) graph — expect high real-time CPU load",
-                        )
-                    } else if stats.instrs >= 400 {
-                        (
-                            format!("{} instrs", stats.instrs),
-                            Color32::from_rgb(242, 194, 86),
-                            "Large DSP graph (vectorized block processing keeps CPU lower)",
-                        )
-                    } else {
-                        (
-                            format!("{} instrs", stats.instrs),
-                            Color32::from_rgb(148, 206, 245),
-                            "Compiled DSP instructions (graph node limit: 512)",
-                        )
-                    };
+                let (instr_label, instr_color, instr_tip) = format_instr_badge(stats);
                 ui.label(
                     RichText::new(instr_label)
                         .monospace()
@@ -4704,6 +4685,7 @@ fn discover_library() -> Vec<LibraryEntry> {
         bundled!("bass_treble.lua", "effects/bass_treble.lua", "Effects"),
         bundled!("chorus.lua", "effects/chorus.lua", "Effects"),
         bundled!("crossfeed.lua", "effects/crossfeed.lua", "Effects"),
+        bundled!("eq_24.lua", "effects/eq_24.lua", "Effects"),
         bundled!("flanger.lua", "effects/flanger.lua", "Effects"),
         bundled!("karaoke.lua", "effects/karaoke.lua", "Effects"),
         bundled!("leveler.lua", "effects/leveler.lua", "Effects"),
@@ -4723,6 +4705,52 @@ fn discover_library() -> Vec<LibraryEntry> {
             "Test Fixtures"
         ),
     ]
+}
+
+fn format_instr_badge(stats: &CompileStats) -> (String, Color32, String) {
+    if stats.audio_instrs >= 400 && stats.block == 1 {
+        (
+            format!("⚠ {} audio instrs (heavy)", stats.audio_instrs),
+            Color32::from_rgb(245, 128, 104),
+            format!(
+                "Very heavy frame-by-frame (block=1) graph: {} audio-rate + {} control-rate ({} total; limits: 512 audio / 2048 total)",
+                stats.audio_instrs, stats.control_instrs, stats.instrs
+            ),
+        )
+    } else if stats.audio_instrs >= 400 {
+        (
+            format!(
+                "{} audio / {} ctrl",
+                stats.audio_instrs, stats.control_instrs
+            ),
+            Color32::from_rgb(242, 194, 86),
+            format!(
+                "Large vectorized DSP graph: {} audio-rate + {} control-rate ({} total; limits: 512 audio / 2048 total)",
+                stats.audio_instrs, stats.control_instrs, stats.instrs
+            ),
+        )
+    } else if stats.control_instrs >= 64 {
+        (
+            format!(
+                "{} audio / {} ctrl",
+                stats.audio_instrs, stats.control_instrs
+            ),
+            Color32::from_rgb(148, 206, 245),
+            format!(
+                "Compiled DSP instructions: {} audio-rate (every frame) + {} control-rate (every 32 frames); limits: 512 audio / 2048 total",
+                stats.audio_instrs, stats.control_instrs
+            ),
+        )
+    } else {
+        (
+            format!("{} instrs", stats.instrs),
+            Color32::from_rgb(148, 206, 245),
+            format!(
+                "Compiled DSP instructions: {} audio-rate + {} control-rate (limits: 512 audio / 2048 total)",
+                stats.audio_instrs, stats.control_instrs
+            ),
+        )
+    }
 }
 
 #[cfg(test)]

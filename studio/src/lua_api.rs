@@ -174,9 +174,9 @@ pub(crate) const GRAPH_PRIMITIVES: &[ApiEntry] = &[
     ApiEntry {
         category: "Filters",
         name: "biquad",
-        signature: "g.biquad { input = x, kind = \"lowpass\", freq = f, q = 0.707 [, gainDb = 0] }",
+        signature: "g.biquad { input = x, kind = \"lowpass\", freq = f, q = 0.707 [, gainDb = 0, design = \"rbj\"|\"matched\"] }",
         snippet: "biquad { input = , kind = \"lowpass\", freq = 1000, q = 0.707 }",
-        docs: "2nd-order filter: lowpass, highpass, bandpass, notch, allpass, peaking, lowshelf, highshelf.",
+        docs: "2nd-order f64 filter: lowpass, highpass, bandpass, notch, allpass, peaking, lowshelf, highshelf (design: rbj | matched).",
         kind: CompletionKind::Primitive,
     },
     ApiEntry {
@@ -367,7 +367,7 @@ pub(crate) const TOP_LEVEL_API: &[ApiEntry] = &[
     ApiEntry {
         category: "Structure & UI",
         name: "ui",
-        signature: "ui { slider(p), toggle(p), choice(p), label(\"...\"), group(\"Name\", { ... }) }",
+        signature: "ui { slider(p), fader(p), toggle(p), choice(p), label(\"...\"), row({ ... }), group(\"Name\", { ... }) }",
         snippet: "ui {\n  \n}",
         docs: "Optional custom UI layout ordering and grouping controls.",
         kind: CompletionKind::Api,
@@ -375,15 +375,23 @@ pub(crate) const TOP_LEVEL_API: &[ApiEntry] = &[
     ApiEntry {
         category: "Structure & UI",
         name: "slider",
-        signature: "slider(param [, { ... }])",
+        signature: "slider(param [, { label, help }])",
         snippet: "slider()",
-        docs: "UI widget for a param.number control.",
+        docs: "Horizontal slider widget for a param.number control.",
+        kind: CompletionKind::Api,
+    },
+    ApiEntry {
+        category: "Structure & UI",
+        name: "fader",
+        signature: "fader(param [, { label, help }])",
+        snippet: "fader()",
+        docs: "Vertical console fader widget for a param.number control (pair with row { ... } for graphic EQ banks).",
         kind: CompletionKind::Api,
     },
     ApiEntry {
         category: "Structure & UI",
         name: "toggle",
-        signature: "toggle(param [, { ... }])",
+        signature: "toggle(param [, { label, help }])",
         snippet: "toggle()",
         docs: "UI widget for a param.toggle control.",
         kind: CompletionKind::Api,
@@ -391,7 +399,7 @@ pub(crate) const TOP_LEVEL_API: &[ApiEntry] = &[
     ApiEntry {
         category: "Structure & UI",
         name: "choice",
-        signature: "choice(param [, { ... }])",
+        signature: "choice(param [, { label, help }])",
         snippet: "choice()",
         docs: "UI widget for a param.choice control.",
         kind: CompletionKind::Api,
@@ -406,10 +414,18 @@ pub(crate) const TOP_LEVEL_API: &[ApiEntry] = &[
     },
     ApiEntry {
         category: "Structure & UI",
+        name: "row",
+        signature: "row({ ... } [, { help }])",
+        snippet: "row({\n  \n})",
+        docs: "Horizontal strip arranging faders, groups, or controls side-by-side.",
+        kind: CompletionKind::Api,
+    },
+    ApiEntry {
+        category: "Structure & UI",
         name: "group",
-        signature: "group(\"Title\", { ... } [, { enabledBy = toggleParam }])",
+        signature: "group(\"Title\", { ... } [, { enabledBy, collapsed, label, help }])",
         snippet: "group(\"Section\", {\n  \n})",
-        docs: "Visual group of widgets; optional enabledBy grays children when a toggle is off.",
+        docs: "Visual group of widgets; optional enabledBy grays children when a toggle is off, collapsed starts folded.",
         kind: CompletionKind::Api,
     },
     ApiEntry {
@@ -460,6 +476,25 @@ const BIQUAD_KINDS: &[(&str, &str)] = &[
     ("peaking", "Parametric EQ bell (uses gainDb)"),
     ("lowshelf", "Low-frequency shelving EQ (uses gainDb)"),
     ("highshelf", "High-frequency shelving EQ (uses gainDb)"),
+];
+
+const BIQUAD_DESIGNS: &[(&str, &str)] = &[
+    ("rbj", "Audio EQ Cookbook (Robert Bristow-Johnson) bilinear biquad (default)"),
+    (
+        "matched",
+        "Vicanek Nyquist-matched digital biquad (eliminates high-frequency cramping for peaking/lowpass/highpass)",
+    ),
+];
+
+const PARAM_TAPERS: &[(&str, &str)] = &[
+    (
+        "linear",
+        "Uniform linear slider travel across [min, max] (default)",
+    ),
+    (
+        "log",
+        "Logarithmic slider travel (requires min > 0, ideal for Hz and Q)",
+    ),
 ];
 
 const MATH_FNS: &[(&str, &str)] = &[
@@ -1370,6 +1405,11 @@ fn options_for_call(call: &str) -> &'static [(&'static str, &'static str, &'stat
             ("freq", "Hz (node|num)", "Corner or center frequency in Hz."),
             ("q", "node|num", "Quality factor Q (e.g. 0.707 for Butterworth)."),
             ("gainDb", "dB (optional)", "Shelf or peaking boost/cut in dB."),
+            (
+                "design",
+                "\"rbj\"|\"matched\" (opt)",
+                "Filter design: rbj (default) or Vicanek Nyquist-matched.",
+            ),
         ],
         "g.gain" => &[
             ("input", "node", "Input audio node."),
@@ -1443,7 +1483,8 @@ fn options_for_call(call: &str) -> &'static [(&'static str, &'static str, &'stat
             ("max", "number", "Maximum value."),
             ("default", "number", "Initial default value."),
             ("unit", "\"db\"|\"hz\"|...", "Display unit symbol."),
-            ("smoothMs", "ms", "Smoothing time (default 20 ms; 0 jumps)."),
+            ("taper", "\"linear\"|\"log\"", "Slider taper (\"log\" requires min > 0)."),
+            ("smooth", "ms", "Smoothing time (default 20 ms; 0 jumps)."),
             ("decimals", "int", "Fixed decimal places shown."),
             ("help", "string", "Hover tooltip text."),
             ("display", "table", "{ scale = 100, zero = \"OFF\" }."),
@@ -1470,16 +1511,18 @@ fn options_for_call(call: &str) -> &'static [(&'static str, &'static str, &'stat
             ("about", "string", "Short description."),
             ("api", "int", "API schema version (1)."),
         ],
-        "slider" | "toggle" | "choice" => &[
+        "slider" | "fader" | "toggle" | "choice" => &[
             ("label", "string", "Override the parameter's display label in this widget."),
             ("help", "string", "Override hover tooltip text for this widget."),
         ],
+        "row" => &[("help", "string", "Hover tooltip text for the row.")],
         "group" => &[
             (
                 "enabledBy",
                 "toggle param",
                 "Toggle parameter in the group header; grays the group when off.",
             ),
+            ("collapsed", "bool", "Start the group folded when true."),
             ("label", "string", "Override the group heading."),
             ("help", "string", "Hover tooltip text for the group."),
         ],
@@ -1513,9 +1556,11 @@ fn find_enclosing_table_call_with_brace(prefix: &str) -> Option<(String, usize)>
                             find_enclosing_paren_call_before(before)
                         {
                             match (paren_call.as_str(), arg_idx) {
-                                ("slider" | "toggle" | "choice", 1) => {
+                                ("slider" | "fader" | "toggle" | "choice", 1) => {
                                     return Some((paren_call, i));
                                 }
+                                ("row", 1) => return Some((paren_call, i)),
+                                ("row", 0) => return Some(("ui".to_string(), i)),
                                 ("group", 2) => return Some((paren_call, i)),
                                 ("group", 1) => return Some(("ui".to_string(), i)),
                                 _ => {}
@@ -1623,12 +1668,13 @@ fn positional_arg_label(call: &str, arg_idx: usize) -> Option<&'static str> {
         "g.sanitise" => &["input"],
         "g.tapOut" => &["name (string)"],
         "g.tapIn" => &["name (string)", "signal"],
-        "slider" | "toggle" | "choice" => &["param handle", "opts { label, help }"],
+        "slider" | "fader" | "toggle" | "choice" => &["param handle", "opts { label, help }"],
         "label" => &["text (string)"],
+        "row" => &["children { ... }", "opts { help }"],
         "group" => &[
             "title (string)",
             "children { ... }",
-            "opts { enabledBy, label, help }",
+            "opts { enabledBy, collapsed, label, help }",
         ],
         _ => return None,
     };
@@ -1643,7 +1689,7 @@ fn collect_ui_widget_completions(
     for entry in TOP_LEVEL_API {
         if matches!(
             entry.name,
-            "group" | "slider" | "toggle" | "choice" | "label"
+            "group" | "row" | "slider" | "fader" | "toggle" | "choice" | "label"
         ) && matches_prefix(entry.name, typed)
             && seen.insert(entry.name.to_string())
         {
@@ -1741,7 +1787,7 @@ fn collect_positional_arg_completions(
                 }
             }
         }
-        "slider" | "toggle" | "choice" => {
+        "slider" | "fader" | "toggle" | "choice" => {
             for p in &symbols.params {
                 if matches_prefix(p, typed) && seen.insert(p.clone()) {
                     items.push(CompletionItem {
@@ -2128,7 +2174,7 @@ fn inspect_enclosing_paren_call(source: &str, byte_pos: usize) -> Option<CallIns
             .get(idx)
             .map_or_else(|| format!("arg{}", idx + 1), |&n| n.to_string());
 
-        if call_name == "group" && key == "items" {
+        if matches!(call_name.as_str(), "group" | "row") && key == "items" {
             continue;
         }
         if key == "opts" && trimmed.starts_with('{') && trimmed.ends_with('}') {
@@ -2181,8 +2227,9 @@ fn positional_param_names(call_name: &str) -> Option<&'static [&'static str]> {
         "g.add" | "g.sub" | "g.mul" | "g.div" | "g.min" | "g.max" => Some(&["a", "b"]),
         "g.pow" => Some(&["base", "exp"]),
         "g.crossfade" => Some(&["a", "b", "mix"]),
-        "slider" | "toggle" | "choice" => Some(&["param", "opts"]),
+        "slider" | "fader" | "toggle" | "choice" => Some(&["param", "opts"]),
         "label" => Some(&["text"]),
+        "row" => Some(&["items", "opts"]),
         "group" => Some(&["title", "items", "opts"]),
         _ => None,
     }
@@ -2550,19 +2597,21 @@ fn enum_options_for_call_key(
 ) -> Option<&'static [(&'static str, &'static str)]> {
     match (call_name, key) {
         ("g.biquad", "kind") => Some(BIQUAD_KINDS),
+        ("g.biquad", "design") => Some(BIQUAD_DESIGNS),
         ("g.math", "fn") => Some(MATH_FNS),
         ("g.lfo", "shape") => Some(LFO_SHAPES),
         ("g.delay" | "g.tap", "interp") => Some(INTERP_MODES),
         ("g.envelope", "kind") => Some(ENVELOPE_MODES),
         ("g.spectral", "mode") => Some(SPECTRAL_MODES),
         ("param.number", "unit") => Some(PARAM_UNITS),
+        ("param.number", "taper") => Some(PARAM_TAPERS),
         _ => None,
     }
 }
 
 fn optional_specs_for_call(call_name: &str) -> &'static [(&'static str, &'static str)] {
     match call_name {
-        "g.biquad" => &[("gainDb", "0")],
+        "g.biquad" => &[("gainDb", "0"), ("design", "\"matched\"")],
         "g.delay" | "g.tap" => &[("interp", "\"linear\"")],
         "g.lfo" => &[("shape", "\"sine\""), ("phase", "0")],
         "g.envelope" => &[("kind", "\"rms\"")],
@@ -2570,11 +2619,13 @@ fn optional_specs_for_call(call_name: &str) -> &'static [(&'static str, &'static
         "g.allpass1" => &[("ceiling", "4")],
         "g.nlms" => &[("rate", "0.1"), ("taps", "32"), ("leak", "0.0005")],
         "g.spectral" => &[("amount", "1"), ("focus", "0.5"), ("size", "1024")],
-        "param.number" => &[("unit", "\"db\""), ("decimals", "1"), ("smoothMs", "20")],
+        "param.number" => &[("unit", "\"db\""), ("taper", "\"log\""), ("smooth", "20")],
         "plugin" => &[("author", "\"You\""), ("about", "\"\""), ("api", "1")],
-        "slider" | "toggle" | "choice" => &[("label", "\"Label\""), ("help", "\"\"")],
+        "slider" | "fader" | "toggle" | "choice" => &[("label", "\"Label\""), ("help", "\"\"")],
+        "row" => &[("help", "\"\"")],
         "group" => &[
             ("enabledBy", "toggle"),
+            ("collapsed", "true"),
             ("label", "\"Group\""),
             ("help", "\"\""),
         ],

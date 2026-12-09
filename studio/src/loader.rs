@@ -31,6 +31,8 @@ use crate::telemetry::linear_to_db;
 #[derive(Debug, Clone)]
 pub(crate) struct CompileStats {
     pub(crate) instrs: usize,
+    pub(crate) audio_instrs: usize,
+    pub(crate) control_instrs: usize,
     pub(crate) block: usize,
     pub(crate) load_ms: f32,
 }
@@ -247,10 +249,12 @@ fn compile_source(source: &str, sample_rate: u32) -> Result<Box<CompiledOutcome>
         })?;
     let stats = CompileStats {
         instrs: program.len(),
+        audio_instrs: program.audio_len(),
+        control_instrs: program.control_len(),
         block: program.block(),
         load_ms: started.elapsed().as_secs_f32() * 1000.0,
     };
-    let heavy = stats.instrs >= 350 && stats.block == 1;
+    let heavy = stats.audio_instrs >= 350 && stats.block == 1;
     let probe = build_compiled_probe(source, sample_rate, heavy);
     Ok(Box::new(CompiledOutcome {
         plugin,

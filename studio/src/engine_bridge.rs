@@ -8,7 +8,7 @@
 //!   `rackkit::graph` Rust engine.
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use rackkit::lua::{Kind, Param, Plugin, Widget};
+pub(crate) use rackkit::lua::{Kind, Param, Plugin, Taper, Widget};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use rackkit::rack::{Effect, Rack, RackVoice};
 
@@ -70,6 +70,13 @@ mod wasm_impl {
         Toggle,
     }
 
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub(crate) enum Taper {
+        #[default]
+        Linear,
+        Log,
+    }
+
     #[derive(Debug, Clone, PartialEq)]
     pub(crate) struct Param {
         pub(crate) id: String,
@@ -80,6 +87,7 @@ mod wasm_impl {
         pub(crate) default: f32,
         pub(crate) smooth_ms: f32,
         pub(crate) unit: String,
+        pub(crate) taper: Taper,
         pub(crate) help: String,
         pub(crate) scale: f32,
         pub(crate) decimals: Option<u32>,
@@ -138,12 +146,22 @@ mod wasm_impl {
             label: Option<String>,
             help: Option<String>,
         },
+        Fader {
+            param: usize,
+            label: Option<String>,
+            help: Option<String>,
+        },
         Label(String),
+        Row {
+            items: Vec<Widget>,
+            help: Option<String>,
+        },
         Group {
             name: Option<String>,
             items: Vec<Widget>,
             enabled_by: Option<usize>,
             help: Option<String>,
+            collapsed: bool,
         },
     }
 
@@ -322,6 +340,7 @@ mod wasm_impl {
                 default: 0.0,
                 smooth_ms: number(t, "smooth").unwrap_or(DEFAULT_SMOOTH_MS).max(0.0),
                 unit,
+                taper: Taper::Linear,
                 help: text(t, "help").unwrap_or_default(),
                 scale: display.and_then(|d| number(d, "scale")).unwrap_or(1.0),
                 decimals: display
@@ -339,6 +358,24 @@ mod wasm_impl {
                         return Err(format!(
                             "parameter \"{id}\": its default is outside its min and max"
                         ));
+                    }
+                    if let Some(taper) = text(t, "taper") {
+                        match taper.as_str() {
+                            "linear" => param.taper = Taper::Linear,
+                            "log" => {
+                                if param.min <= 0.0 {
+                                    return Err(format!(
+                                        "parameter \"{id}\": log taper needs min above 0"
+                                    ));
+                                }
+                                param.taper = Taper::Log;
+                            }
+                            other => {
+                                return Err(format!(
+                                    "parameter \"{id}\": taper is \"{other}\"; it is one of linear, log"
+                                ));
+                            }
+                        }
                     }
                 }
                 "toggle" => {
@@ -435,17 +472,22 @@ mod wasm_impl {
     fn switched(widgets: &[Widget]) -> Vec<(String, usize)> {
         let mut found = Vec::new();
         for widget in widgets {
-            if let Widget::Group {
-                name,
-                items,
-                enabled_by,
-                ..
-            } = widget
-            {
-                if let Some(by) = enabled_by {
-                    found.push((name.clone().unwrap_or_default(), *by));
+            match widget {
+                Widget::Group {
+                    name,
+                    items,
+                    enabled_by,
+                    ..
+                } => {
+                    if let Some(by) = enabled_by {
+                        found.push((name.clone().unwrap_or_default(), *by));
+                    }
+                    found.extend(switched(items));
                 }
-                found.extend(switched(items));
+                Widget::Row { items, .. } => {
+                    found.extend(switched(items));
+                }
+                _ => {}
             }
         }
         found
@@ -478,24 +520,47 @@ mod wasm_impl {
                 let (label, help) = widget_options(entry, &["label", "help"], kind)?;
                 Ok(Widget::Control { param, label, help })
             }
+            "fader" => {
+                let param = drawn(entry.get("param"), "slider", "fader", params)?;
+                let (label, help) = widget_options(entry, &["label", "help"], kind)?;
+                Ok(Widget::Fader { param, label, help })
+            }
             "label" => {
                 let said = text(entry, "text").ok_or("label takes the text to show")?;
                 let (label, _) = widget_options(entry, &["label"], kind)?;
                 Ok(Widget::Label(label.unwrap_or(said)))
             }
+            "row" => {
+                let items_list = as_seq(entry.get("items"))
+                    .map_err(|_| "row takes a table of widgets".to_string())?;
+                let (_, help) = widget_options(entry, &["help"], kind)?;
+                Ok(Widget::Row {
+                    items: parse_ui_items(items_list, params)?,
+                    help,
+                })
+            }
             "group" => {
                 let items_list = as_seq(entry.get("items"))
                     .map_err(|_| "group takes a name and a table of widgets".to_string())?;
-                let (label, help) = widget_options(entry, &["label", "help", "enabledBy"], kind)?;
+                let (label, help) =
+                    widget_options(entry, &["label", "help", "enabledBy", "collapsed"], kind)?;
                 let by = match as_map(entry.get("opts")).and_then(|o| o.get("enabledBy")) {
                     None | Some(Value::Null) => None,
                     Some(v) => Some(drawn(Some(v), "toggle", "enabledBy", params)?),
+                };
+                let collapsed = match as_map(entry.get("opts")).and_then(|o| o.get("collapsed")) {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(b)) => *b,
+                    Some(_) => {
+                        return Err("group option 'collapsed' must be true or false".into());
+                    }
                 };
                 Ok(Widget::Group {
                     name: label.or_else(|| text(entry, "name")),
                     items: parse_ui_items(items_list, params)?,
                     enabled_by: by,
                     help,
+                    collapsed,
                 })
             }
             other => Err(format!("\"{other}\" is not a widget")),
@@ -961,4 +1026,4 @@ mod wasm_impl {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) use wasm_impl::{Effect, Kind, Param, Plugin, Rack, RackVoice, Widget};
+pub(crate) use wasm_impl::{Effect, Kind, Param, Plugin, Rack, RackVoice, Taper, Widget};
