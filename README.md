@@ -86,7 +86,9 @@ cargo run --release --example effectcost -- effects
 
 ## `rackkit-studio` (interactive authoring & testing GUI)
 
-The workspace includes [`studio/`](studio/) (`rackkit-studio`), a desktop workbench for authoring, verifying, and auditioning `.lua` effects without pulling GUI or audio-device dependencies into the core `rackkit` crate:
+Try it in the browser (client-side WebAssembly + Lua 5.4): **[mattijsf.github.io/rackkit](https://mattijsf.github.io/rackkit/)**
+
+The workspace includes [`studio/`](studio/) (`rackkit-studio`), a desktop & WebAssembly workbench for authoring, verifying, and auditioning `.lua` effects without pulling GUI or audio-device dependencies into the core `rackkit` crate:
 
 ```bash
 cargo run --release -p rackkit-studio
