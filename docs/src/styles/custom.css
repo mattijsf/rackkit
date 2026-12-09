@@ -11,22 +11,21 @@
   --sl-color-accent-high: #0c3d31;
 }
 
-/* Keep the splash hero icon proportional to the headline and CTA buttons. */
+/* Keep the splash hero icon proportional to the headline and CTA buttons,
+ * centered in Starlight's default right-hand hero column. */
 .hero > img,
 .hero > .hero-html {
-  width: min(36%, 7.5rem);
+  width: min(42%, 8.5rem);
   filter: drop-shadow(0 10px 24px rgba(39, 156, 124, 0.16));
 }
 
 @media (min-width: 50rem) {
   .hero {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: clamp(2rem, 5vw, 4rem);
     padding-block: clamp(2rem, calc(1rem + 5vmin), 4.5rem);
   }
 
   .hero > img,
   .hero > .hero-html {
-    width: clamp(8.5rem, 15vw, 11rem);
+    width: clamp(9.5rem, 17vw, 12rem);
   }
 }
