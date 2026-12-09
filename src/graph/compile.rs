@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 /// A slot while the program is put together: fixed in the bus already, or the result of an
 /// instruction whose place is known only at the end.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Slot {
     Fixed(usize),
     Result(usize),
@@ -370,7 +370,10 @@ fn lower(graph: &Graph, order: &[usize], writers: &[usize], control: &[bool]) ->
     let mut pending: Vec<Pending> = Vec::new();
     let mut slot_of: HashMap<usize, Slot> = HashMap::new();
     let mut state_words = 0usize;
-    let mut biquad_count = 0usize;
+    let mut biquad_coeff_count = 0usize;
+    let mut biquad_state_count = 0usize;
+    let mut biquad_coeff_cache: HashMap<(u32, Slot, Slot, Slot), usize> = HashMap::new();
+    let mut db_to_lin_cache: HashMap<Slot, Slot> = HashMap::new();
     let mut tap_state: HashMap<String, usize> = HashMap::new();
     let mut lines: Vec<(usize, usize)> = Vec::new();
     let mut line_of: HashMap<usize, usize> = HashMap::new();
@@ -490,7 +493,14 @@ fn lower(graph: &Graph, order: &[usize], writers: &[usize], control: &[bool]) ->
                     slot("input", 0.0, &mut constants),
                     slot("db", 0.0, &mut constants),
                 );
-                emit(&mut pending, Op::Gain, a, b, zero, 0, 0, is_control)
+                if !is_control && steady("db") {
+                    let lin = *db_to_lin_cache.entry(b).or_insert_with(|| {
+                        emit(&mut pending, Op::DbToLinear, b, zero, zero, 0, 0, true)
+                    });
+                    emit(&mut pending, Op::Mul, a, lin, zero, 0, 0, false)
+                } else {
+                    emit(&mut pending, Op::Gain, a, b, zero, 0, 0, is_control)
+                }
             }
             Prim::Softclip => {
                 let (a, b) = (
@@ -526,8 +536,6 @@ fn lower(graph: &Graph, order: &[usize], writers: &[usize], control: &[bool]) ->
                 emit(&mut pending, Op::Allpass1, a, b, ceiling, at, 0, false)
             }
             Prim::Biquad => {
-                let idx = biquad_count;
-                biquad_count += 1;
                 let kind = BIQUAD_KINDS
                     .iter()
                     .position(|k| Some(*k) == node.text("kind"))
@@ -541,18 +549,52 @@ fn lower(graph: &Graph, order: &[usize], writers: &[usize], control: &[bool]) ->
                     slot("q", 0.707, &mut constants),
                     slot("gainDb", 0.0, &mut constants),
                 );
+                let coeff_idx = if slow {
+                    *biquad_coeff_cache
+                        .entry((spec, f, q, g))
+                        .or_insert_with(|| {
+                            let idx = biquad_coeff_count;
+                            biquad_coeff_count += 1;
+                            emit(
+                                &mut pending,
+                                Op::BiquadCoefficients,
+                                f,
+                                q,
+                                g,
+                                idx,
+                                spec,
+                                true,
+                            );
+                            idx
+                        })
+                } else {
+                    let idx = biquad_coeff_count;
+                    biquad_coeff_count += 1;
+                    emit(
+                        &mut pending,
+                        Op::BiquadCoefficients,
+                        f,
+                        q,
+                        g,
+                        idx,
+                        spec,
+                        false,
+                    );
+                    idx
+                };
+                let state_idx = biquad_state_count;
+                biquad_state_count += 1;
+                let a = slot("input", 0.0, &mut constants);
                 emit(
                     &mut pending,
-                    Op::BiquadCoefficients,
-                    f,
-                    q,
-                    g,
-                    idx,
-                    spec,
-                    slow,
-                );
-                let a = slot("input", 0.0, &mut constants);
-                emit(&mut pending, Op::Biquad, a, zero, zero, idx, 0, false)
+                    Op::Biquad,
+                    a,
+                    zero,
+                    zero,
+                    state_idx,
+                    coeff_idx as u32,
+                    false,
+                )
             }
             Prim::Lfo => {
                 let op = if node.text("shape") == Some("triangle") {
@@ -724,7 +766,7 @@ fn lower(graph: &Graph, order: &[usize], writers: &[usize], control: &[bool]) ->
         Slot::Fixed(at) => at,
         Slot::Result(p) => base + p,
     };
-    let instrs: Vec<Instr> = final_order
+    let mut instrs: Vec<Instr> = final_order
         .iter()
         .map(|&p| {
             let at = &pending[p];
@@ -740,8 +782,12 @@ fn lower(graph: &Graph, order: &[usize], writers: &[usize], control: &[bool]) ->
         })
         .collect();
     let control_end = pending.iter().filter(|p| p.control).count();
+    let total_slots = base + pending.len();
+    let (mono_biquads, stereo_biquads) =
+        pair_stereo_biquads(&mut instrs, control_end, base, total_slots);
     let block = block_for(&instrs[control_end..], &lines, &reads, !writers.is_empty());
     let out_slot: Vec<usize> = outs.into_iter().map(place).collect();
+    let fuse_next = compute_fuse_next(&instrs, control_end, total_slots, &out_slot);
     let ticks_per_second = rate / CONTROL_PERIOD as f32;
     Program {
         instrs,
@@ -762,8 +808,12 @@ fn lower(graph: &Graph, order: &[usize], writers: &[usize], control: &[bool]) ->
             .collect(),
         param_default: graph.params.iter().map(|p| p.default).collect(),
         out_slot,
+        slots: total_slots,
         state_size: state_words,
-        biquads: biquad_count,
+        biquad_coeffs: biquad_coeff_count,
+        biquads: mono_biquads,
+        biquads_stereo: stereo_biquads,
+        fuse_next,
         lines,
         memory_size: memory,
         nlms: nlms_specs,
@@ -771,6 +821,221 @@ fn lower(graph: &Graph, order: &[usize], writers: &[usize], control: &[bool]) ->
         sample_rate: graph.sample_rate.max(1),
         block,
     }
+}
+
+/// Bus slots read by one instruction.
+fn instr_inputs(instr: &Instr) -> (usize, Option<usize>, Option<usize>) {
+    match instr.op {
+        Op::Sanitise
+        | Op::Math
+        | Op::DbToLinear
+        | Op::Biquad
+        | Op::DelayReadLinear
+        | Op::DelayReadNearest
+        | Op::DelayWrite
+        | Op::TapWrite => (instr.a, None, None),
+        Op::TapRead | Op::Noise => (0, None, None),
+        Op::Add
+        | Op::Sub
+        | Op::Mul
+        | Op::Div
+        | Op::Min
+        | Op::Max
+        | Op::Gain
+        | Op::Onepole
+        | Op::LfoSine
+        | Op::LfoTriangle
+        | Op::BiquadStereo
+        | Op::SpectralParams
+        | Op::Spectral => (instr.a, Some(instr.b), None),
+        Op::Crossfade
+        | Op::Clip
+        | Op::Softclip
+        | Op::Allpass1
+        | Op::BiquadCoefficients
+        | Op::Envelope
+        | Op::Nlms => (instr.a, Some(instr.b), Some(instr.c)),
+    }
+}
+
+/// Pairs independent audio-rate `Op::Biquad` instructions sharing a control-rate coefficient set
+/// into single `Op::BiquadStereo` instructions via dependency-preserving greedy scheduling.
+fn pair_stereo_biquads(
+    instrs: &mut Vec<Instr>,
+    control_end: usize,
+    base: usize,
+    total_slots: usize,
+) -> (usize, usize) {
+    let audio = &instrs[control_end..];
+    let write_start = audio
+        .iter()
+        .position(|i| matches!(i.op, Op::DelayWrite | Op::TapWrite))
+        .unwrap_or(audio.len());
+    let body = &audio[..write_start];
+    let tail = audio[write_start..].to_vec();
+
+    // Mark which body instructions are fused pairs with their immediately preceding param op.
+    let mut follows_audio_coeffs = vec![false; body.len()];
+    let mut is_param_lead = vec![false; body.len()];
+    for i in 0..body.len() {
+        if matches!(body[i].op, Op::BiquadCoefficients | Op::SpectralParams) && i + 1 < body.len() {
+            is_param_lead[i] = true;
+            follows_audio_coeffs[i + 1] = true;
+        }
+    }
+
+    let mut ready = vec![false; total_slots];
+    ready[..base].fill(true);
+    for ctrl in &instrs[..control_end] {
+        ready[ctrl.dst] = true;
+    }
+
+    let is_slot_ready = |instr: &Instr, ready: &[bool]| -> bool {
+        let (a, b, c) = instr_inputs(instr);
+        ready[a] && b.is_none_or(|s| ready[s]) && c.is_none_or(|s| ready[s])
+    };
+    let is_unit_ready = |i: usize, ready: &[bool]| -> bool {
+        if is_param_lead[i] {
+            is_slot_ready(&body[i], ready) && is_slot_ready(&body[i + 1], ready)
+        } else {
+            is_slot_ready(&body[i], ready)
+        }
+    };
+    let is_pairable_biquad = |i: usize| body[i].op == Op::Biquad && !follows_audio_coeffs[i];
+
+    let mut emitted = vec![false; body.len()];
+    let mut remaining = body.len();
+    let mut scheduled = Vec::with_capacity(body.len());
+    let mut mono_count = 0usize;
+    let mut stereo_count = 0usize;
+
+    while remaining > 0 {
+        // 1. Prefer pairing two ready control-rate-coeff biquads with matching coeff_idx.
+        let mut paired = None;
+        'outer: for i in 0..body.len() {
+            if emitted[i] || !is_pairable_biquad(i) || !is_slot_ready(&body[i], &ready) {
+                continue;
+            }
+            for j in (i + 1)..body.len() {
+                if !emitted[j]
+                    && is_pairable_biquad(j)
+                    && body[j].aux == body[i].aux
+                    && is_slot_ready(&body[j], &ready)
+                {
+                    paired = Some((i, j));
+                    break 'outer;
+                }
+            }
+        }
+        if let Some((i, j)) = paired {
+            let (il, ir) = (body[i], body[j]);
+            scheduled.push(Instr {
+                op: Op::BiquadStereo,
+                dst: il.dst,
+                a: il.a,
+                b: ir.a,
+                c: ir.dst,
+                state: stereo_count,
+                aux: il.aux,
+            });
+            stereo_count += 1;
+            emitted[i] = true;
+            emitted[j] = true;
+            ready[il.dst] = true;
+            ready[ir.dst] = true;
+            remaining -= 2;
+            continue;
+        }
+
+        // 2. Otherwise prefer non-biquad ready instructions so sibling channels can catch up.
+        let next = (0..body.len())
+            .find(|&i| {
+                !emitted[i]
+                    && !follows_audio_coeffs[i]
+                    && !is_pairable_biquad(i)
+                    && is_unit_ready(i, &ready)
+            })
+            .or_else(|| {
+                (0..body.len())
+                    .find(|&i| !emitted[i] && !follows_audio_coeffs[i] && is_unit_ready(i, &ready))
+            })
+            .expect("topological body always has a ready instruction");
+
+        if is_param_lead[next] {
+            let lead = body[next];
+            let mut follower = body[next + 1];
+            if follower.op == Op::Biquad {
+                follower.state = mono_count;
+                mono_count += 1;
+            }
+            scheduled.push(lead);
+            scheduled.push(follower);
+            emitted[next] = true;
+            emitted[next + 1] = true;
+            ready[lead.dst] = true;
+            ready[follower.dst] = true;
+            remaining -= 2;
+        } else {
+            let mut inst = body[next];
+            if inst.op == Op::Biquad {
+                inst.state = mono_count;
+                mono_count += 1;
+            }
+            scheduled.push(inst);
+            emitted[next] = true;
+            ready[inst.dst] = true;
+            remaining -= 1;
+        }
+    }
+
+    instrs.truncate(control_end);
+    instrs.extend(scheduled);
+    instrs.extend(tail);
+    (mono_count, stereo_count)
+}
+
+/// Marks consecutive biquad stages whose intermediate outputs are consumed only by the next
+/// stage, allowing `run_block` to run whole cascades in-place in stack registers.
+fn compute_fuse_next(
+    instrs: &[Instr],
+    control_end: usize,
+    total_slots: usize,
+    out_slot: &[usize],
+) -> Vec<bool> {
+    let mut uses = vec![0u32; total_slots];
+    for instr in instrs {
+        let (a, b, c) = instr_inputs(instr);
+        if !matches!(instr.op, Op::TapRead | Op::Noise) {
+            uses[a] += 1;
+        }
+        if let Some(s) = b {
+            uses[s] += 1;
+        }
+        if let Some(s) = c {
+            uses[s] += 1;
+        }
+    }
+    for &s in out_slot {
+        uses[s] += 1;
+    }
+
+    let mut fuse = vec![false; instrs.len()];
+    for i in control_end..instrs.len().saturating_sub(1) {
+        let cur = instrs[i];
+        let next = instrs[i + 1];
+        fuse[i] = match (cur.op, next.op) {
+            (Op::BiquadStereo, Op::BiquadStereo) => {
+                next.a == cur.dst
+                    && next.b == cur.c
+                    && uses[cur.dst] == 1
+                    && uses[cur.c] == 1
+                    && cur.dst != cur.c
+            }
+            (Op::Biquad, Op::Biquad) => next.a == cur.dst && uses[cur.dst] == 1,
+            _ => false,
+        };
+    }
+    fuse
 }
 
 /// A delay or a tap's time when it is a number, the same every frame.
@@ -802,7 +1067,7 @@ fn block_for(
     let paired = audio.iter().enumerate().all(|(i, instr)| match instr.op {
         Op::BiquadCoefficients => audio
             .get(i + 1)
-            .is_some_and(|next| next.op == Op::Biquad && next.state == instr.state),
+            .is_some_and(|next| next.op == Op::Biquad && next.aux as usize == instr.state),
         Op::SpectralParams => audio
             .get(i + 1)
             .is_some_and(|next| next.op == Op::Spectral && next.state == instr.state),

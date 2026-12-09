@@ -3,19 +3,22 @@
 //! The engine: a program's state, and the program run over a buffer of samples.
 
 use super::prims::{
-    allpass, biquad, biquad_block, clip, coefficients, crossfade, envelope, gain, hold, lfo, math,
-    noise, onepole, read_line, sanitise, softclip,
+    allpass, biquad, biquad_block_in_place, biquad_stereo, biquad_stereo_block_in_place, clip,
+    coefficients, crossfade, db_to_linear, envelope, gain, hold, lfo, math, noise, onepole,
+    read_line, sanitise, softclip,
 };
 use super::program::{Instr, Op, Program};
 use super::spectral::{NlmsState, SpectralState};
-use super::{BIQUAD_WORDS, BLOCK, CLOSE, CONTROL_PERIOD};
+use super::{BLOCK, CLOSE, CONTROL_PERIOD};
 
 /// Runs a program. It allocates when it is made and never after.
 pub struct Engine {
     program: Program,
     bus: Vec<f32>,
     state: Vec<f32>,
-    biquads: Vec<[f64; BIQUAD_WORDS]>,
+    biquad_coeffs: Vec<[f64; 5]>,
+    biquads: Vec<[f64; 4]>,
+    biquads_stereo: Vec<[f64; 8]>,
     memory: Vec<f32>,
     head: Vec<usize>,
     nlms: Vec<NlmsState>,
@@ -36,7 +39,7 @@ pub struct Engine {
 impl Engine {
     /// An engine that runs `program`, with its state cleared.
     pub fn new(program: Program) -> Engine {
-        let slots = program.constants.len() + program.instrs.len();
+        let slots = program.slots;
         let mut rows = Vec::new();
         if program.block > 1 {
             rows = vec![0.0; slots * BLOCK];
@@ -55,7 +58,9 @@ impl Engine {
         let mut engine = Engine {
             bus: vec![0.0; slots],
             state: vec![0.0; program.state_size.max(1)],
-            biquads: vec![[0.0; BIQUAD_WORDS]; program.biquads],
+            biquad_coeffs: vec![[0.0; 5]; program.biquad_coeffs],
+            biquads: vec![[0.0; 4]; program.biquads],
+            biquads_stereo: vec![[0.0; 8]; program.biquads_stereo],
             memory: vec![0.0; program.memory_size.max(1)],
             head: vec![0; program.lines.len().max(1)],
             nlms,
@@ -83,7 +88,13 @@ impl Engine {
         self.bus[..constants].copy_from_slice(&self.program.constants);
         self.bus[constants..].fill(0.0);
         self.state.fill(0.0);
+        for co in &mut self.biquad_coeffs {
+            co.fill(0.0);
+        }
         for bq in &mut self.biquads {
+            bq.fill(0.0);
+        }
+        for bq in &mut self.biquads_stereo {
             bq.fill(0.0);
         }
         self.memory.fill(0.0);
@@ -105,7 +116,13 @@ impl Engine {
         let constants = self.program.constants.len();
         self.bus[constants..].fill(0.0);
         self.state.fill(0.0);
+        for co in &mut self.biquad_coeffs {
+            co.fill(0.0);
+        }
         for bq in &mut self.biquads {
+            bq.fill(0.0);
+        }
+        for bq in &mut self.biquads_stereo {
             bq.fill(0.0);
         }
         self.memory.fill(0.0);
@@ -197,7 +214,9 @@ impl Engine {
                 &self.program,
                 &mut self.rows,
                 &mut self.state,
+                &mut self.biquad_coeffs,
                 &mut self.biquads,
+                &mut self.biquads_stereo,
                 &mut self.memory,
                 &mut self.head,
                 &mut self.nlms,
@@ -268,6 +287,7 @@ impl Engine {
                 Op::Clip => clip(x, y, z),
                 Op::Sanitise => sanitise(x),
                 Op::Math => math(aux, x),
+                Op::DbToLinear => db_to_linear(x),
                 Op::Gain => gain(x, y),
                 Op::Softclip => softclip(x * y, z),
                 Op::Onepole => {
@@ -276,10 +296,24 @@ impl Engine {
                 }
                 Op::Allpass1 => allpass(&mut self.state[state..state + 2], x, y, z),
                 Op::BiquadCoefficients => {
-                    coefficients(&mut self.biquads[state][..5], aux, x, y, z, rate);
+                    coefficients(&mut self.biquad_coeffs[state], aux, x, y, z, rate);
                     0.0
                 }
-                Op::Biquad => biquad(&mut self.biquads[state], x),
+                Op::Biquad => biquad(
+                    &self.biquad_coeffs[aux as usize],
+                    &mut self.biquads[state],
+                    x,
+                ),
+                Op::BiquadStereo => {
+                    let (out_l, out_r) = biquad_stereo(
+                        &self.biquad_coeffs[aux as usize],
+                        &mut self.biquads_stereo[state],
+                        x,
+                        y,
+                    );
+                    self.bus[c] = out_r;
+                    out_l
+                }
                 Op::LfoSine | Op::LfoTriangle => {
                     lfo(&mut self.state[state], x, y, rate, op == Op::LfoSine)
                 }
@@ -332,7 +366,9 @@ fn run_block(
     program: &Program,
     rows: &mut [f32],
     state: &mut [f32],
-    biquads: &mut [[f64; BIQUAD_WORDS]],
+    biquad_coeffs: &mut [[f64; 5]],
+    biquads: &mut [[f64; 4]],
+    biquads_stereo: &mut [[f64; 8]],
     memory: &mut [f32],
     head: &mut [usize],
     nlms: &mut [NlmsState],
@@ -376,6 +412,7 @@ fn run_block(
             Op::Clip => each!(|x, y, z| clip(x, y, z)),
             Op::Sanitise => each!(|x, _y, _z| sanitise(x)),
             Op::Math => each!(|x, _y, _z| math(aux, x)),
+            Op::DbToLinear => each!(|x, _y, _z| db_to_linear(x)),
             Op::Gain => each!(|x, y, _z| gain(x, y)),
             Op::Softclip => each!(|x, y, z| softclip(x * y, z)),
             Op::Onepole => {
@@ -393,16 +430,63 @@ fn run_block(
             Op::BiquadCoefficients => {
                 let filter = program.instrs[index + 1];
                 let input = row(filter.a);
-                let s = &mut biquads[at];
+                let co = &mut biquad_coeffs[at];
+                let st = &mut biquads[filter.state];
                 for (f, o) in out.iter_mut().enumerate() {
-                    coefficients(&mut s[..5], aux, x[f], y[f], z[f], rate);
-                    *o = biquad(s, input[f]);
+                    coefficients(co, aux, x[f], y[f], z[f], rate);
+                    *o = biquad(co, st, input[f]);
                 }
                 filtered = Some(filter.dst);
                 index += 1;
             }
             Op::Biquad => {
-                biquad_block(&mut biquads[at], x, out);
+                out.copy_from_slice(x);
+                biquad_block_in_place(&biquad_coeffs[aux as usize], &mut biquads[at], out, false);
+                let mut final_dst = dst;
+                while program.fuse_next[index] {
+                    index += 1;
+                    let next = program.instrs[index];
+                    biquad_block_in_place(
+                        &biquad_coeffs[next.aux as usize],
+                        &mut biquads[next.state],
+                        out,
+                        true,
+                    );
+                    final_dst = next.dst;
+                }
+                filtered = Some(final_dst);
+            }
+            Op::BiquadStereo => {
+                let mut out_r_buf = [0.0f32; BLOCK];
+                let out_r = &mut out_r_buf[..count];
+                out.copy_from_slice(x);
+                out_r.copy_from_slice(y);
+                biquad_stereo_block_in_place(
+                    &biquad_coeffs[aux as usize],
+                    &mut biquads_stereo[at],
+                    out,
+                    out_r,
+                    false,
+                );
+                let mut final_dst_l = dst;
+                let mut final_dst_r = c;
+                while program.fuse_next[index] {
+                    index += 1;
+                    let next = program.instrs[index];
+                    biquad_stereo_block_in_place(
+                        &biquad_coeffs[next.aux as usize],
+                        &mut biquads_stereo[next.state],
+                        out,
+                        out_r,
+                        true,
+                    );
+                    final_dst_l = next.dst;
+                    final_dst_r = next.c;
+                }
+                rows[final_dst_l * BLOCK..final_dst_l * BLOCK + count].copy_from_slice(out);
+                rows[final_dst_r * BLOCK..final_dst_r * BLOCK + count].copy_from_slice(out_r);
+                index += 1;
+                continue;
             }
             Op::LfoSine | Op::LfoTriangle => {
                 let sine = op == Op::LfoSine;

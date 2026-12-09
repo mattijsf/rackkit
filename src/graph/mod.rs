@@ -37,8 +37,6 @@ const MAX_NODES: usize = 2048;
 const MAX_DELAY_SAMPLES: f32 = 262_144.0;
 /// A parameter this close to where it is going is there.
 const CLOSE: f32 = 1e-6;
-/// How many words of state a filter keeps: five coefficients, then x1 x2 y1 y2.
-const BIQUAD_WORDS: usize = 9;
 /// The noise generator: a step modulo 2^24, so its state is a whole number a float holds.
 const NOISE_SEEDS: i64 = 1 << 22;
 const NOISE_MULTIPLIER: i64 = 0x00EC_E66D;

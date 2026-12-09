@@ -17,11 +17,13 @@ pub(super) enum Op {
     Clip,
     Sanitise,
     Math,
+    DbToLinear,
     Gain,
     Onepole,
     Allpass1,
     BiquadCoefficients,
     Biquad,
+    BiquadStereo,
     LfoSine,
     LfoTriangle,
     Envelope,
@@ -65,8 +67,14 @@ pub struct Program {
     pub(super) param_step: Vec<f32>,
     pub(super) param_default: Vec<f32>,
     pub(super) out_slot: Vec<usize>,
+    pub(super) slots: usize,
     pub(super) state_size: usize,
+    pub(super) biquad_coeffs: usize,
     pub(super) biquads: usize,
+    pub(super) biquads_stereo: usize,
+    /// When `fuse_next[i]` is true, instruction `i + 1` is a biquad reading only `i`'s output
+    /// (so `run_block` keeps the intermediate 32-sample buffer in stack registers).
+    pub(super) fuse_next: Vec<bool>,
     /// Where each delay line starts in the shared memory, and how long it is.
     pub(super) lines: Vec<(usize, usize)>,
     pub(super) memory_size: usize,

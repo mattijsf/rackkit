@@ -315,8 +315,13 @@ pub(super) fn crossfade(a: f32, b: f32, t: f32) -> f32 {
 }
 
 #[inline(always)]
+pub(super) fn db_to_linear(db: f32) -> f32 {
+    (db * (std::f32::consts::LN_10 / 20.0)).exp()
+}
+
+#[inline(always)]
 pub(super) fn gain(x: f32, db: f32) -> f32 {
-    x * (db * (std::f32::consts::LN_10 / 20.0)).exp()
+    x * db_to_linear(db)
 }
 
 #[inline(always)]
@@ -337,55 +342,170 @@ pub(super) fn allpass(s: &mut [f32], x: f32, coefficient: f32, ceiling: f32) -> 
     next
 }
 
-/// Whether the biquad coefficients represent exact unity passthrough (`y = x`).
+/// Whether the 5 biquad coefficients represent exact unity passthrough (`y = x`).
 #[inline(always)]
-pub(super) fn biquad_is_unity(s: &[f64]) -> bool {
-    s[0] == 1.0 && s[1] == 0.0 && s[2] == 0.0 && s[3] == 0.0 && s[4] == 0.0
+pub(super) fn biquad_is_unity(co: &[f64; 5]) -> bool {
+    co[0] == 1.0 && co[1] == 0.0 && co[2] == 0.0 && co[3] == 0.0 && co[4] == 0.0
 }
 
-/// `s` is the five `f64` coefficients (`b0 b1 b2 a1 a2`), then `x1 x2 y1 y2`.
+/// Single-sample `f64` biquad (`co = [b0, b1, b2, a1, a2]`, `st = [x1, x2, y1, y2]`).
 #[inline(always)]
-pub(super) fn biquad(s: &mut [f64], x: f32) -> f32 {
+pub(super) fn biquad(co: &[f64; 5], st: &mut [f64; 4], x: f32) -> f32 {
     let input = f64::from(sanitise(x));
-    let output = if biquad_is_unity(s) {
+    let output = if biquad_is_unity(co) {
         input
     } else {
-        sanitise_f64(s[0] * input + s[1] * s[5] + s[2] * s[6] - s[3] * s[7] - s[4] * s[8])
+        sanitise_f64(co[0] * input + co[1] * st[0] + co[2] * st[1] - co[3] * st[2] - co[4] * st[3])
     };
-    s[6] = s[5];
-    s[5] = input;
-    s[8] = s[7];
-    s[7] = output;
+    st[1] = st[0];
+    st[0] = input;
+    st[3] = st[2];
+    st[2] = output;
     output as f32
 }
 
-/// Block-mode biquad execution with bit-exact unity short-circuit when `gainDb == 0`.
+/// Single-sample paired stereo `f64` biquad (`st = [x1_l, x1_r, x2_l, x2_r, y1_l, y1_r, y2_l, y2_r]`).
 #[inline(always)]
-pub(super) fn biquad_block(s: &mut [f64], input: &[f32], out: &mut [f32]) {
-    if biquad_is_unity(s) {
-        for (o, &x) in out.iter_mut().zip(input) {
-            *o = sanitise(x);
+pub(super) fn biquad_stereo(co: &[f64; 5], st: &mut [f64; 8], xl: f32, xr: f32) -> (f32, f32) {
+    let in_l = f64::from(sanitise(xl));
+    let in_r = f64::from(sanitise(xr));
+    let (out_l, out_r) = if biquad_is_unity(co) {
+        (in_l, in_r)
+    } else {
+        let [b0, b1, b2, a1, a2] = *co;
+        (
+            sanitise_f64(b0 * in_l + b1 * st[0] + b2 * st[2] - a1 * st[4] - a2 * st[6]),
+            sanitise_f64(b0 * in_r + b1 * st[1] + b2 * st[3] - a1 * st[5] - a2 * st[7]),
+        )
+    };
+    st[2] = st[0];
+    st[3] = st[1];
+    st[0] = in_l;
+    st[1] = in_r;
+    st[6] = st[4];
+    st[7] = st[5];
+    st[4] = out_l;
+    st[5] = out_r;
+    (out_l as f32, out_r as f32)
+}
+
+/// In-place mono biquad over `buf[..count]` with O(1) unity bypass when `already_sanitised`.
+#[inline(always)]
+pub(super) fn biquad_block_in_place(
+    co: &[f64; 5],
+    st: &mut [f64; 4],
+    buf: &mut [f32],
+    already_sanitised: bool,
+) {
+    if biquad_is_unity(co) {
+        if !already_sanitised {
+            for sample in buf.iter_mut() {
+                *sample = sanitise(*sample);
+            }
         }
-        let n = out.len();
+        let n = buf.len();
         if n >= 2 {
-            let prev = f64::from(out[n - 2]);
-            let last = f64::from(out[n - 1]);
-            s[6] = prev;
-            s[5] = last;
-            s[8] = prev;
-            s[7] = last;
+            let prev = f64::from(buf[n - 2]);
+            let last = f64::from(buf[n - 1]);
+            st[1] = prev;
+            st[0] = last;
+            st[3] = prev;
+            st[2] = last;
         } else if n == 1 {
-            let last = f64::from(out[0]);
-            s[6] = s[5];
-            s[5] = last;
-            s[8] = s[7];
-            s[7] = last;
+            let last = f64::from(buf[0]);
+            st[1] = st[0];
+            st[0] = last;
+            st[3] = st[2];
+            st[2] = last;
         }
         return;
     }
-    for (o, &x) in out.iter_mut().zip(input) {
-        *o = biquad(s, x);
+    let [b0, b1, b2, a1, a2] = *co;
+    let [mut x1, mut x2, mut y1, mut y2] = *st;
+    for sample in buf.iter_mut() {
+        let input = f64::from(if already_sanitised {
+            *sample
+        } else {
+            sanitise(*sample)
+        });
+        let output = sanitise_f64(b0 * input + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2);
+        x2 = x1;
+        x1 = input;
+        y2 = y1;
+        y1 = output;
+        *sample = output as f32;
     }
+    *st = [x1, x2, y1, y2];
+}
+
+/// In-place paired stereo `f64` biquad over `buf_l` and `buf_r` (auto-vectorizes to `f64x2`).
+#[inline(always)]
+pub(super) fn biquad_stereo_block_in_place(
+    co: &[f64; 5],
+    st: &mut [f64; 8],
+    buf_l: &mut [f32],
+    buf_r: &mut [f32],
+    already_sanitised: bool,
+) {
+    if biquad_is_unity(co) {
+        if !already_sanitised {
+            for (l, r) in buf_l.iter_mut().zip(buf_r.iter_mut()) {
+                *l = sanitise(*l);
+                *r = sanitise(*r);
+            }
+        }
+        let n = buf_l.len();
+        if n >= 2 {
+            let (pl, pr) = (f64::from(buf_l[n - 2]), f64::from(buf_r[n - 2]));
+            let (ll, lr) = (f64::from(buf_l[n - 1]), f64::from(buf_r[n - 1]));
+            st[2] = pl;
+            st[3] = pr;
+            st[0] = ll;
+            st[1] = lr;
+            st[6] = pl;
+            st[7] = pr;
+            st[4] = ll;
+            st[5] = lr;
+        } else if n == 1 {
+            let (ll, lr) = (f64::from(buf_l[0]), f64::from(buf_r[0]));
+            st[2] = st[0];
+            st[3] = st[1];
+            st[0] = ll;
+            st[1] = lr;
+            st[6] = st[4];
+            st[7] = st[5];
+            st[4] = ll;
+            st[5] = lr;
+        }
+        return;
+    }
+    let [b0, b1, b2, a1, a2] = *co;
+    let [mut x1_l, mut x1_r, mut x2_l, mut x2_r, mut y1_l, mut y1_r, mut y2_l, mut y2_r] = *st;
+    for (sl, sr) in buf_l.iter_mut().zip(buf_r.iter_mut()) {
+        let in_l = f64::from(if already_sanitised {
+            *sl
+        } else {
+            sanitise(*sl)
+        });
+        let in_r = f64::from(if already_sanitised {
+            *sr
+        } else {
+            sanitise(*sr)
+        });
+        let out_l = sanitise_f64(b0 * in_l + b1 * x1_l + b2 * x2_l - a1 * y1_l - a2 * y2_l);
+        let out_r = sanitise_f64(b0 * in_r + b1 * x1_r + b2 * x2_r - a1 * y1_r - a2 * y2_r);
+        x2_l = x1_l;
+        x2_r = x1_r;
+        x1_l = in_l;
+        x1_r = in_r;
+        y2_l = y1_l;
+        y2_r = y1_r;
+        y1_l = out_l;
+        y1_r = out_r;
+        *sl = out_l as f32;
+        *sr = out_r as f32;
+    }
+    *st = [x1_l, x1_r, x2_l, x2_r, y1_l, y1_r, y2_l, y2_r];
 }
 
 #[inline(always)]
