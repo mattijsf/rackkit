@@ -24,6 +24,9 @@ cargo run --release -p rackkit-studio -- effects/reverb.lua
 - **Inline Live View probes:** Strudel-style live mini-scopes, modulation sparklines, and activity
   dots rendered right next to each DSP line in the editor (powered by an off-audio-thread shadow
   probe graph).
+- **Dynamic UI & console fader banks:** renders `Plugin::ui` (`slider`, vertical `fader` banks with
+  dB scales, `toggle`, `choice`, `label`, horizontal `row`s, collapsible `group`s with `enabledBy`
+  dimming), logarithmic slider tapers (`taper = "log"`), and one-click presets.
 - **Repeatable test sources:** deterministic Hi-Fi procedural music (4 scenes), sine, log sweep,
   pink/white noise, impulse + manual trigger, dynamic burst, two-tone, silence, stereo/mono/phase
   routing, and audio file playback with grouped track libraries.

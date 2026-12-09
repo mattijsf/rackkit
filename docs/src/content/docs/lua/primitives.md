@@ -57,16 +57,21 @@ local hz = g.mul(0.05, g.math { input = g.mul(rate, 10.27), fn = "exp2" })
 
 ### `g.biquad`
 
-RBJ Audio EQ Cookbook second-order IIR filter. Coefficients update automatically at control rate
-(every 32 frames) whenever `freq`, `q`, and `gainDb` depend only on parameters and constants.
+Double-precision (`f64`) second-order IIR filter supporting classic RBJ Audio EQ Cookbook
+(`design = "rbj"`, default) and Martin Vicanek's Nyquist-matched design (`design = "matched"`,
+eliminating bilinear cramping near Nyquist for `peaking`, `lowpass`, and `highpass`). Coefficients
+update automatically at control rate (every 32 frames) whenever `freq`, `q`, and `gainDb` depend
+only on parameters and constants, and flat `peaking`/`lowshelf`/`highshelf` bands (`gainDb == 0`)
+short-circuit bit-identically with zero MAC overhead.
 
 ```lua
 local low = g.biquad {
   input = g.input(ch),
-  kind = "lowshelf",
-  freq = 100,
-  q = 1,
-  gainDb = bass,
+  kind = "peaking",
+  design = "matched",
+  freq = 1000,
+  q = 2.4,
+  gainDb = gain,
 }
 ```
 
@@ -74,6 +79,7 @@ local low = g.biquad {
 | --- | --- | --- | --- |
 | `input` | Edge | yes | Signal to filter |
 | `kind` | Const | yes | `"lowpass"`, `"highpass"`, `"bandpass"`, `"notch"`, `"allpass"`, `"peaking"`, `"lowshelf"`, `"highshelf"` |
+| `design` | Const | no | `"rbj"` (default) or `"matched"` (Vicanek Nyquist-matched for `peaking`, `lowpass`, `highpass`) |
 | `freq` | Edge | yes | Cutoff/center frequency in Hz (clamped to `[1, 0.49 * sampleRate]`) |
 | `q` | Edge | yes | Quality factor (`>= 0.05`) |
 | `gainDb` | Edge | no | Shelf/peaking gain in dB (default `0`) |

@@ -1,9 +1,9 @@
 ---
 title: Included Effects
-description: Overview of the 14 ready-to-use Lua effects bundled in the repository.
+description: Overview of the 15 ready-to-use Lua effects bundled in the repository.
 ---
 
-The repository includes 14 idiomatic `.lua` effects under
+The repository includes 15 idiomatic `.lua` effects under
 [`effects/`](https://github.com/mattijsf/rackkit/tree/main/effects), all verified by the
 integration test suite (`cargo test --release`) and ready to open in [rackkit-studio](/rackkit/studio/).
 
@@ -11,6 +11,7 @@ integration test suite (`cargo test --release`) and ready to open in [rackkit-st
 | --- | --- | --- |
 | **Preamp** | `preamp.lua` | Minimal ±12 dB broadband gain (`g.gain`, 36 lines) |
 | **Bass & Treble** | `bass_treble.lua` | 100 Hz / 8 kHz shelves with headroom compensation (`g.biquad`, `g.max`) |
+| **24-Band EQ** | `eq_24.lua` | Mastering 24-band graphic EQ (25 Hz – 18 kHz) with flat-sum decoupling, Proportional-Q, Stereo/Mid/Side routing & Butterworth cuts (`g.biquad`, `g.crossfade`, `g.max`) |
 | **Width** | `width.lua` | Mid/side stereo width control (`g.add`, `g.sub`, `g.mul`) |
 | **Crossfeed** | `crossfeed.lua` | Bauer headphone crossfeed (`g.onepole`, `g.delay`) |
 | **Leveler** | `leveler.lua` | RMS envelope-following dynamic leveler (`g.envelope`, `g.math`, `g.gain`) |

@@ -71,10 +71,11 @@ See the **[Lua Effects Guide & Reference](https://mattijsf.github.io/rackkit/lua
 
 ## Included effects
 
-[`effects/`](effects/) contains 14 ready-to-use `.lua` effects tested by the integration suite:
+[`effects/`](effects/) contains 15 ready-to-use `.lua` effects tested by the integration suite:
 
 - `preamp.lua` — ±12 dB broadband gain
 - `bass_treble.lua` — bass & treble shelving EQ
+- `eq_24.lua` — mastering 24-band graphic EQ (25 Hz – 18 kHz) with flat-sum decoupling, Proportional-Q, Stereo/Mid/Side routing & Butterworth cuts
 - `width.lua` — stereo mid/side width
 - `crossfeed.lua` — Bauer headphone crossfeed
 - `karaoke.lua` — 2048-pt spectral STFT vocal remover with bass/air protection, NLMS echo cleanup & pan trim
@@ -109,7 +110,7 @@ cargo run --release -p rackkit-studio -- effects/reverb.lua
 ```
 
 - **Live authoring & hot-reload:** In-app syntax-highlighted Lua editor (auto-compile, `Cmd/Ctrl+Enter` apply, `Cmd/Ctrl+S` save) plus external file watching (`notify`) and clear script refusal banners that keep the previous working graph running.
-- **Dynamic UI & presets:** Renders `Plugin::params`, `Plugin::ui` (`slider`, `toggle`, `choice`, `label`, `group` with `enabledBy` dimming), `Param::readout`, tooltips, and presets.
+- **Dynamic UI & presets:** Renders `Plugin::params` (including `taper = "log"`), `Plugin::ui` (`slider`, vertical `fader` banks, `toggle`, `choice`, `label`, horizontal `row`s, collapsible `group`s with `enabledBy` dimming), `Param::readout`, tooltips, and presets.
 - **Repeatable test sources & verification:** Deterministic generators (sine, log sweep, pink/white noise, impulse + manual trigger, dynamic burst, two-tone, silence, stereo/mono/out-of-phase routing), audio file playback (`WAV`/`FLAC`/`MP3`/`OGG`/`M4A`/`AIFF`), and one-click multi-rate + block-exactness + 10 s CPU verification.
 - **Real-time analyzers:** Dry/Wet stereo dBFS meters with peak hold, clip & `NaN`/`Inf` alerts, triggered oscilloscope, 2048-point Hann FFT spectrum analyzer, and live audio-thread DSP CPU cost.
 

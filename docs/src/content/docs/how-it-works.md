@@ -29,14 +29,16 @@ If anything fails, the plug-in is refused with a single-line diagnostic—and in
 `rackkit::graph::compile` converts the recorded graph into a `Program`:
 
 - **Validation:** checks every primitive's required/optional options, enum words, ranges, feedback
-  pair uniqueness (`tapIn`/`tapOut`), total delay memory (≤ 262 144 samples), node count (≤ 512),
-  NLMS taps (≤ 512 total), spectral node count (≤ 8), and zero-delay cycles.
+  pair uniqueness (`tapIn`/`tapOut`), total delay memory (≤ 262 144 samples), node count
+  (≤ 512 audio-rate, ≤ 2048 total), NLMS taps (≤ 512 total), spectral node count (≤ 8), and
+  zero-delay cycles.
 - **Topological ordering:** `g.delay` reads and `g.tapOut` reads break cycles cleanly; `g.delay`
   writes and `g.tapIn` writes are deferred to the end of each frame so feedback loops have exact
   delays.
 - **Control-rate lifting:** pure nodes fed only by parameters and constants run once every
-  **32 frames** (`CONTROL_PERIOD = 32`). `g.biquad` coefficient computation is likewise lifted to
-  control rate whenever `freq`, `q`, and `gainDb` are control-rate.
+  **32 frames** (`CONTROL_PERIOD = 32`). `g.biquad` runs its filter state in double precision
+  (`f64`), lifts coefficient updates to control rate whenever `freq`, `q`, and `gainDb` are
+  control-rate, and short-circuits flat (`gainDb == 0`) peaking/shelf bands bit-identically.
 - **Block sizing:** the compiler chooses the largest safe block size up to `32` frames
   (`Program::block()`):
   - Feed-forward graphs and graphs whose delay reads are constant `>= 32` samples run at

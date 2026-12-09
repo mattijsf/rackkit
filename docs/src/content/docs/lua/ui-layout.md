@@ -1,6 +1,6 @@
 ---
 title: UI Layout
-description: Organizing controls with ui {}, slider, toggle, choice, label, group, and enabledBy.
+description: Organizing controls with ui {}, slider, fader, toggle, choice, label, row, group, enabledBy, and collapsed.
 ---
 
 An optional `ui { ... }` block lets a plug-in arrange its controls into sections, override labels
@@ -12,11 +12,13 @@ When a script omits `ui { ... }`, the host renders all declared parameters in de
 
 | Helper | Signature | Allowed `opts` | Notes |
 | --- | --- | --- | --- |
-| `slider` | `slider(numParam, opts?)` | `label`, `help` | Must receive a `param.number` handle |
+| `slider` | `slider(numParam, opts?)` | `label`, `help` | Horizontal slider; must receive a `param.number` handle |
+| `fader` | `fader(numParam, opts?)` | `label`, `help` | Vertical console fader; must receive a `param.number` handle (pair with `row` for graphic EQ banks) |
 | `toggle` | `toggle(togParam, opts?)` | `label`, `help` | Must receive a `param.toggle` handle |
 | `choice` | `choice(chParam, opts?)` | `label`, `help` | Must receive a `param.choice` handle |
 | `label` | `label(text, opts?)` | `label` | Static caption or usage note |
-| `group` | `group(title, items, opts?)` | `label`, `help`, `enabledBy` | Grouped controls under a heading; groups may nest |
+| `row` | `row(items, opts?)` | `help` | Horizontal strip arranging faders, groups, or controls side-by-side |
+| `group` | `group(title, items, opts?)` | `label`, `help`, `enabledBy`, `collapsed` | Grouped controls under a collapsible heading; groups may nest (`collapsed = true` starts folded) |
 
 Passing the wrong parameter kind (e.g. a `param.toggle` to `slider`) or an unknown option key in
 `opts` is refused at `Plugin::load` time.
@@ -25,17 +27,34 @@ Passing the wrong parameter kind (e.g. a `param.toggle` to `slider`) or an unkno
 
 ```lua
 ui {
-  group("Tone", {
-    slider(tilt),
-    slider(hardness, { label = "Ring", help = "Resonant body emphasis." }),
+  group("24-Band Graphic EQ", {
+    row({
+      fader(b01, { label = "25" }),
+      fader(b02, { label = "33" }),
+      -- ...
+      fader(b24, { label = "18k" }),
+    }, { help = "Drag vertically (Shift = fine), double-click to reset." }),
   }),
-  group("Resonance", {
-    slider(ringFreq),
-    slider(ringGain),
-    label("Sits on top of the tone control."),
-  }, { enabledBy = ringOn }),
+  row({
+    group("Low-Cut", { slider(hpfFreq) }, { enabledBy = hpfOn }),
+    group("High-Cut", { slider(lpfFreq) }, { enabledBy = lpfOn }),
+  }),
+  group("Advanced", {
+    slider(qScale),
+    label("Sits on top of the active voicing."),
+  }, { collapsed = true }),
 }
 ```
+
+### Horizontal rows & vertical fader banks
+
+- When every child of `row({ ... })` is a `fader(...)`, hosts like `rackkit-studio` render them as
+  a compact **console fader bank** with scale markings, bipolar fill bars, and horizontal scrolling
+  on narrow panes.
+- When `row({ ... })` contains `group(...)` widgets, hosts lay them out side-by-side in equal
+  columns when horizontal space allows.
+- Adding `{ collapsed = true }` to a `group` starts it folded so secondary controls stay out of the
+  way until expanded.
 
 ## The `enabledBy` contract
 

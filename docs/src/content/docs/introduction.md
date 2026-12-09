@@ -20,7 +20,8 @@ it into a flat instruction stream executed in pure, safe Rust (`#![forbid(unsafe
   dependencies** (standard library only) and builds identically for macOS, Windows, Linux, Android,
   and `wasm32-unknown-unknown`.
 - **Safe sandboxing:** Untrusted `.lua` plug-ins cannot access files, OS APIs, or `require`, and
-  are bounded by strict memory (64 MiB), timeout (3 s), node count (512), and delay-line limits.
+  are bounded by strict memory (64 MiB), timeout (3 s), node count (512 audio-rate / 2048 total),
+  and delay-line limits.
 - **Composable rack:** `rackkit::rack` connects a control thread (`Rack`) to an audio thread
   (`RackVoice`) over a lock-free SPSC ring buffer (`rtrb`) with click-free toggling and smoothed
   parameter updates.

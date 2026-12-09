@@ -48,6 +48,7 @@ Continuous numeric control rendered as a slider.
 | `default` | yes | — | Initial value (must be inside `[min, max]`) |
 | `smooth` | no | `20` | Smoothing time in milliseconds (`0` jumps immediately) |
 | `unit` | no | `""` | Unit symbol (see table below) |
+| `taper` | no | `"linear"` | Slider travel curve: `"linear"` or `"log"` (`"log"` requires `min > 0`, ideal for Hz and Q) |
 | `help` | no | `""` | Tooltip description |
 | `display` | no | `{}` | Optional `{ scale = 1, decimals = nil, zero = "" }` |
 
@@ -82,6 +83,25 @@ local mix = param.number {
   default = 0.5,
   unit = "pc",
   display = { zero = "Dry" },
+}
+```
+
+#### Logarithmic slider taper (`taper = "log"`)
+
+Frequency, Q, rate, and decay-time controls span multiple octaves where linear travel crams the
+low end into a few pixels. Set `taper = "log"` (requires `min > 0`) so hosts map slider and fader
+travel logarithmically while keeping raw parameter values in natural units (Hz, s, coef):
+
+```lua
+local cutoff = param.number {
+  id = "cutoff",
+  name = "Low-Cut Freq",
+  min = 15,
+  max = 120,
+  default = 30,
+  unit = "hz",
+  taper = "log",
+  display = { decimals = 0 },
 }
 ```
 
