@@ -66,6 +66,7 @@ pub struct Program {
     pub(super) param_default: Vec<f32>,
     pub(super) out_slot: Vec<usize>,
     pub(super) state_size: usize,
+    pub(super) biquads: usize,
     /// Where each delay line starts in the shared memory, and how long it is.
     pub(super) lines: Vec<(usize, usize)>,
     pub(super) memory_size: usize,
@@ -94,9 +95,19 @@ impl Program {
         self.in_slot.len()
     }
 
-    /// How many instructions it runs, for a sense of an effect's cost.
+    /// How many instructions it runs in total (control-rate plus audio-rate).
     pub fn len(&self) -> usize {
         self.instrs.len()
+    }
+
+    /// How many instructions run once per control tick (`CONTROL_PERIOD` frames).
+    pub fn control_len(&self) -> usize {
+        self.control_end
+    }
+
+    /// How many instructions run at audio rate (every frame).
+    pub fn audio_len(&self) -> usize {
+        self.instrs.len().saturating_sub(self.control_end)
     }
 
     /// Whether it runs no instruction at all.

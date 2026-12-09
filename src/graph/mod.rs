@@ -30,8 +30,10 @@ pub const CONTROL_PERIOD: i32 = 32;
 const BLOCK: usize = CONTROL_PERIOD as usize;
 /// How far a value written into a delay line or a feedback pair may go either way.
 const LOOP_CEILING: f32 = 16.0;
-/// The most nodes a graph may have, and the most delay memory in samples.
-const MAX_NODES: usize = 512;
+/// The most audio-rate nodes a graph may have, the most total nodes (including control-rate),
+/// and the most delay memory in samples.
+const MAX_AUDIO_NODES: usize = 512;
+const MAX_NODES: usize = 2048;
 const MAX_DELAY_SAMPLES: f32 = 262_144.0;
 /// A parameter this close to where it is going is there.
 const CLOSE: f32 = 1e-6;
@@ -133,6 +135,7 @@ const BIQUAD_KINDS: [&str; 8] = [
     "lowshelf",
     "highshelf",
 ];
+const BIQUAD_DESIGNS: [&str; 2] = ["rbj", "matched"];
 
 impl Prim {
     /// The primitive a plug-in names, as `g.<name>`.
@@ -226,7 +229,7 @@ impl Prim {
             Prim::Input => &["ch"],
             Prim::Param => &["index"],
             Prim::Math => &["fn"],
-            Prim::Biquad => &["kind"],
+            Prim::Biquad => &["kind", "design"],
             Prim::Allpass1 => &["ceiling"],
             Prim::Delay => &["maxTime", "interp"],
             Prim::Tap => &["line", "interp"],
@@ -243,7 +246,7 @@ impl Prim {
 
     fn optional(self) -> &'static [&'static str] {
         match self {
-            Prim::Biquad => &["gainDb"],
+            Prim::Biquad => &["gainDb", "design"],
             Prim::Delay | Prim::Tap => &["interp"],
             Prim::Lfo => &["phase"],
             Prim::Envelope => &["kind"],
@@ -260,6 +263,7 @@ impl Prim {
         match (self, key) {
             (Prim::Math, "fn") => Some(&MATH_FNS),
             (Prim::Biquad, "kind") => Some(&BIQUAD_KINDS),
+            (Prim::Biquad, "design") => Some(&BIQUAD_DESIGNS),
             (Prim::Delay | Prim::Tap, "interp") => Some(&["none", "linear"]),
             (Prim::Lfo, "shape") => Some(&["sine", "triangle"]),
             (Prim::Envelope, "kind") => Some(&["peak", "rms"]),

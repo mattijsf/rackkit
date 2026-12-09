@@ -3,8 +3,8 @@
 //! The engine: a program's state, and the program run over a buffer of samples.
 
 use super::prims::{
-    allpass, biquad, clip, coefficients, crossfade, envelope, gain, hold, lfo, math, noise,
-    onepole, read_line, sanitise, softclip,
+    allpass, biquad, biquad_block, clip, coefficients, crossfade, envelope, gain, hold, lfo, math,
+    noise, onepole, read_line, sanitise, softclip,
 };
 use super::program::{Instr, Op, Program};
 use super::spectral::{NlmsState, SpectralState};
@@ -15,6 +15,7 @@ pub struct Engine {
     program: Program,
     bus: Vec<f32>,
     state: Vec<f32>,
+    biquads: Vec<[f64; BIQUAD_WORDS]>,
     memory: Vec<f32>,
     head: Vec<usize>,
     nlms: Vec<NlmsState>,
@@ -54,6 +55,7 @@ impl Engine {
         let mut engine = Engine {
             bus: vec![0.0; slots],
             state: vec![0.0; program.state_size.max(1)],
+            biquads: vec![[0.0; BIQUAD_WORDS]; program.biquads],
             memory: vec![0.0; program.memory_size.max(1)],
             head: vec![0; program.lines.len().max(1)],
             nlms,
@@ -81,6 +83,9 @@ impl Engine {
         self.bus[..constants].copy_from_slice(&self.program.constants);
         self.bus[constants..].fill(0.0);
         self.state.fill(0.0);
+        for bq in &mut self.biquads {
+            bq.fill(0.0);
+        }
         self.memory.fill(0.0);
         self.head.fill(0);
         for n in &mut self.nlms {
@@ -100,6 +105,9 @@ impl Engine {
         let constants = self.program.constants.len();
         self.bus[constants..].fill(0.0);
         self.state.fill(0.0);
+        for bq in &mut self.biquads {
+            bq.fill(0.0);
+        }
         self.memory.fill(0.0);
         self.head.fill(0);
         for n in &mut self.nlms {
@@ -189,6 +197,7 @@ impl Engine {
                 &self.program,
                 &mut self.rows,
                 &mut self.state,
+                &mut self.biquads,
                 &mut self.memory,
                 &mut self.head,
                 &mut self.nlms,
@@ -267,10 +276,10 @@ impl Engine {
                 }
                 Op::Allpass1 => allpass(&mut self.state[state..state + 2], x, y, z),
                 Op::BiquadCoefficients => {
-                    coefficients(&mut self.state[state..state + 5], aux, x, y, z, rate);
+                    coefficients(&mut self.biquads[state][..5], aux, x, y, z, rate);
                     0.0
                 }
-                Op::Biquad => biquad(&mut self.state[state..state + BIQUAD_WORDS], x),
+                Op::Biquad => biquad(&mut self.biquads[state], x),
                 Op::LfoSine | Op::LfoTriangle => {
                     lfo(&mut self.state[state], x, y, rate, op == Op::LfoSine)
                 }
@@ -323,6 +332,7 @@ fn run_block(
     program: &Program,
     rows: &mut [f32],
     state: &mut [f32],
+    biquads: &mut [[f64; BIQUAD_WORDS]],
     memory: &mut [f32],
     head: &mut [usize],
     nlms: &mut [NlmsState],
@@ -383,17 +393,16 @@ fn run_block(
             Op::BiquadCoefficients => {
                 let filter = program.instrs[index + 1];
                 let input = row(filter.a);
-                let s = &mut state[at..at + BIQUAD_WORDS];
+                let s = &mut biquads[at];
                 for (f, o) in out.iter_mut().enumerate() {
-                    coefficients(s, aux, x[f], y[f], z[f], rate);
+                    coefficients(&mut s[..5], aux, x[f], y[f], z[f], rate);
                     *o = biquad(s, input[f]);
                 }
                 filtered = Some(filter.dst);
                 index += 1;
             }
             Op::Biquad => {
-                let s = &mut state[at..at + BIQUAD_WORDS];
-                each!(|x, _y, _z| biquad(s, x));
+                biquad_block(&mut biquads[at], x, out);
             }
             Op::LfoSine | Op::LfoTriangle => {
                 let sine = op == Op::LfoSine;

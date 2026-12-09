@@ -9,8 +9,8 @@ use super::spectral::{
     SPECTRAL_SIZES,
 };
 use super::{
-    Arg, Edge, Graph, Node, Prim, BIQUAD_KINDS, BIQUAD_WORDS, BLOCK, CONTROL_PERIOD, LOOP_CEILING,
-    MATH_FNS, MAX_DELAY_SAMPLES, MAX_NODES, NOISE_SEEDS,
+    Arg, Edge, Graph, Node, Prim, BIQUAD_KINDS, BLOCK, CONTROL_PERIOD, LOOP_CEILING, MATH_FNS,
+    MAX_AUDIO_NODES, MAX_DELAY_SAMPLES, MAX_NODES, NOISE_SEEDS,
 };
 use std::collections::HashMap;
 
@@ -204,6 +204,12 @@ pub fn compile(graph: &Graph) -> Result<Program, Vec<String>> {
             }),
         };
     }
+    let audio_nodes = control.iter().filter(|is_ctrl| !**is_ctrl).count();
+    if audio_nodes > MAX_AUDIO_NODES {
+        return Err(vec![format!(
+            "the graph has {audio_nodes} audio-rate nodes; {MAX_AUDIO_NODES} is the most"
+        )]);
+    }
     Ok(lower(graph, &order, &writers, &control))
 }
 
@@ -364,6 +370,7 @@ fn lower(graph: &Graph, order: &[usize], writers: &[usize], control: &[bool]) ->
     let mut pending: Vec<Pending> = Vec::new();
     let mut slot_of: HashMap<usize, Slot> = HashMap::new();
     let mut state_words = 0usize;
+    let mut biquad_count = 0usize;
     let mut tap_state: HashMap<String, usize> = HashMap::new();
     let mut lines: Vec<(usize, usize)> = Vec::new();
     let mut line_of: HashMap<usize, usize> = HashMap::new();
@@ -519,11 +526,14 @@ fn lower(graph: &Graph, order: &[usize], writers: &[usize], control: &[bool]) ->
                 emit(&mut pending, Op::Allpass1, a, b, ceiling, at, 0, false)
             }
             Prim::Biquad => {
-                let base = state(BIQUAD_WORDS);
+                let idx = biquad_count;
+                biquad_count += 1;
                 let kind = BIQUAD_KINDS
                     .iter()
                     .position(|k| Some(*k) == node.text("kind"))
                     .unwrap_or(0);
+                let matched = u32::from(node.text("design") == Some("matched"));
+                let spec = (kind as u32) | (matched << 8);
                 // the coefficients follow a slider once per control tick, a signal every frame
                 let slow = steady("freq") && steady("q") && steady("gainDb");
                 let (f, q, g) = (
@@ -537,12 +547,12 @@ fn lower(graph: &Graph, order: &[usize], writers: &[usize], control: &[bool]) ->
                     f,
                     q,
                     g,
-                    base,
-                    kind as u32,
+                    idx,
+                    spec,
                     slow,
                 );
                 let a = slot("input", 0.0, &mut constants);
-                emit(&mut pending, Op::Biquad, a, zero, zero, base, 0, false)
+                emit(&mut pending, Op::Biquad, a, zero, zero, idx, 0, false)
             }
             Prim::Lfo => {
                 let op = if node.text("shape") == Some("triangle") {
@@ -753,6 +763,7 @@ fn lower(graph: &Graph, order: &[usize], writers: &[usize], control: &[bool]) ->
         param_default: graph.params.iter().map(|p| p.default).collect(),
         out_slot,
         state_size: state_words,
+        biquads: biquad_count,
         lines,
         memory_size: memory,
         nlms: nlms_specs,
