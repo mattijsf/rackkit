@@ -7,6 +7,8 @@ license = "MPL-2.0"
 authors = ["Mattijs <mattijs@mattix.nl>"]
 description = "Cross-platform real-time audio DSP graph engine and effects rack scripted in sandboxed Lua"
 repository = "https://github.com/mattijsf/rackkit"
+homepage = "https://mattijsf.github.io/rackkit/"
+documentation = "https://docs.rs/rackkit"
 readme = "README.md"
 keywords = ["audio", "dsp", "lua", "effects", "realtime"]
 categories = ["multimedia::audio", "embedded", "wasm"]
@@ -19,6 +21,7 @@ exclude = [
     "_typos.toml",
     ".taplo.toml",
     ".editorconfig",
+    "rust-toolchain.toml",
     "release-please-config.json",
     ".release-please-manifest.json",
 ]

@@ -1,13 +1,19 @@
 # rackkit
 
+[![crates.io](https://img.shields.io/crates/v/rackkit.svg)](https://crates.io/crates/rackkit)
+[![docs.rs](https://docs.rs/rackkit/badge.svg)](https://docs.rs/rackkit)
+[![license](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](LICENSE)
+
 **Write audio effects in Lua. Run them as compiled, zero-GC Rust DSP.**
+
+Try the interactive browser workbench: **[mattijsf.github.io/rackkit](https://mattijsf.github.io/rackkit/)** · Read the **[Lua Effects Guide & Reference](docs/lua-effects.md)**
 
 `rackkit` is a cross-platform, real-time audio DSP graph engine and effects rack scripted in sandboxed Lua.
 
 - **Zero Lua on the audio thread:** A `.lua` plug-in runs once at load/build time in a restricted Lua 5.4 sandbox (no filesystem, no `require`, memory & instruction limits) to declare its parameters, UI layout, presets, and a static graph of DSP primitives. `rackkit` validates and compiles that graph into a flat native Rust instruction stream executed block-by-block over `&mut [f32]` interleaved audio buffers.
 - **Lock-free real-time rack:** `Rack` (control thread) and `RackVoice` (audio thread) communicate over an SPSC ring buffer (`rtrb`) for glitch-free hot-swapping, toggling, and smoothed parameter updates — zero locks, zero allocations on the audio thread.
 - **Tiny & portable:** `#![forbid(unsafe_code)]`, no audio device coupling, no threads, no file I/O. With `default-features = false`, the compiled [`graph`](src/graph/mod.rs) engine has **zero dependencies** and builds for macOS, Windows, Linux, Android, and WebAssembly (`wasm32-unknown-unknown`).
-- **25 built-in DSP primitives:** `biquad`, `onepole`, `allpass1`, `delay`, `tap`/`tap_in`/`tap_out` (feedback loops), `lfo`, `envelope`, `softclip`, `clip`, `sanitise`, `noise`, `gain`, `crossfade`, `math`, arithmetic, and smoothed `param` controls with automatic control-rate lifting.
+- **25 built-in DSP primitives:** `biquad`, `onepole`, `allpass1`, `delay`, `tap`/`tapIn`/`tapOut` (feedback loops), `lfo`, `envelope`, `softclip`, `clip`, `sanitise`, `noise`, `gain`, `crossfade`, `math`, arithmetic, `nlms` adaptive FIR cancellation, `spectral` overlap-add STFT processing, and smoothed `param` controls with automatic control-rate lifting.
 
 Extracted from the [Alpaca](https://github.com/mattijsf) music player.
 
@@ -48,6 +54,8 @@ engine.run(&mut samples);
 ```
 
 For a multi-effect chain with live parameter changes across UI and audio threads, use `rackkit::rack::Rack` and `Rack::connect(sample_rate) -> RackVoice`.
+
+See **[docs/lua-effects.md](docs/lua-effects.md)** for the full Lua effect authoring guide, parameter & UI schema, sandbox limits, and complete reference for all 25 `g.*` DSP primitives.
 
 ## Feature flags
 

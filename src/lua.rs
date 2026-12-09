@@ -38,6 +38,34 @@
 //! assert!(samples.iter().all(|s| (s - 0.25).abs() < 1e-3));
 //! # Ok::<(), String>(())
 //! ```
+//!
+//! ## Lua plug-in contract (API v1)
+//!
+//! Each `.lua` script runs once inside a sandboxed Lua 5.4 VM (`base`, `math`, `string`, `table`
+//! only; 256 KiB max source, 64 MiB memory cap, 3 s timeout) and defines:
+//!
+//! - `plugin { id, name, version, author?, about?, api? }` — required metadata (`api = 1`).
+//! - `param.number { id, name?, min?, max?, default, smooth?, unit?, help?, display? }`,
+//!   `param.toggle { id, name?, default, smooth?, help? }`,
+//!   `param.choice { id, name?, options, default, help? }` — controls whose handles can be wired
+//!   directly into `g.*` nodes and `ui` widgets.
+//! - `presets { { name = "...", values = { id = val, ... } }, ... }` — optional named presets.
+//! - `ui { slider(p, opts?), toggle(p, opts?), choice(p, opts?), label(text), group(title, items, opts?) }` —
+//!   optional declarative layout (`group` accepts `enabledBy = toggleParam`, which must be read by
+//!   the graph).
+//! - `function build(g, ctx)` — receives `ctx = { sampleRate, channels }` and returns a 0-indexed
+//!   table `{ [0] = node, ... }` with one output per channel. `Plugin::load` validates builds at
+//!   44 100, 48 000, and 22 050 Hz (stereo).
+//!
+//! Available `g.*` primitives: `input`, `add`, `sub`, `mul`, `div`, `min`, `max`, `crossfade`,
+//! `clip`, `softclip`, `sanitise`, `gain`, `math` (`exp2`, `log2`, `sin`, `cos`, `tan`, `tanh`,
+//! `sqrt`, `abs`, `recip`, `neg`, `floor`, `round`), `biquad` (`lowpass`, `highpass`, `bandpass`,
+//! `notch`, `allpass`, `peaking`, `lowshelf`, `highshelf`), `onepole`, `allpass1`, `delay`, `tap`,
+//! `tapIn`/`tapOut` (1-sample feedback), `lfo` (`sine`, `triangle`), `envelope` (`peak`, `rms`),
+//! `noise`, `nlms`, and `spectral` (`side`, `center`, `subtract`, `vocoder`, `gate`).
+//!
+//! For full option tables, ranges, limits, and examples, see
+//! [`docs/lua-effects.md`](https://github.com/mattijsf/rackkit/blob/main/docs/lua-effects.md).
 
 use std::time::{Duration, Instant};
 
