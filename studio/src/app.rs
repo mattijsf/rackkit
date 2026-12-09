@@ -177,6 +177,16 @@ impl StudioApp {
         let mut editor_state = EditorState::default();
         editor_state.show_api_ref = init.show_api_ref;
         editor_state.show_live_view = init.show_live_view;
+        #[cfg(target_arch = "wasm32")]
+        let view_mode = if persisted.is_none() && web_picker::rackkit_is_mobile() {
+            // Avoid running shadow live-probe DSP on mobile main thread by default.
+            editor_state.show_live_view = false;
+            ViewMode::Controls
+        } else {
+            init.view_mode
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let view_mode = init.view_mode;
 
         #[cfg(not(target_arch = "wasm32"))]
         let (dialog_tx, dialog_rx) = mpsc::channel();
@@ -228,7 +238,7 @@ impl StudioApp {
             next_request_id: 1,
             auto_compile: init.auto_compile,
             format_on_save: init.format_on_save,
-            view_mode: init.view_mode,
+            view_mode,
             editor_state,
             live_probe: LiveProbeRuntime::empty(),
             library: discover_library(),
@@ -3397,7 +3407,16 @@ impl eframe::App for StudioApp {
     }
 
     fn auto_save_interval(&self) -> Duration {
-        Duration::from_secs(3)
+        #[cfg(target_arch = "wasm32")]
+        {
+            // localStorage writes are synchronous on the main thread; 30s avoids periodic
+            // audio crackles on mobile browsers (eframe also flushes on pagehide).
+            Duration::from_secs(30)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Duration::from_secs(3)
+        }
     }
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
@@ -3463,7 +3482,8 @@ impl eframe::App for StudioApp {
 fn detect_virtual_or_software_gpu() -> bool {
     #[cfg(target_arch = "wasm32")]
     {
-        false
+        // Cap mobile browsers to ~30 fps so 90/120 Hz WebGL2 repaints don't starve Web Audio.
+        web_picker::rackkit_is_mobile()
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -3497,6 +3517,7 @@ mod web_picker {
         pub(super) fn rackkit_take_decoded_meta() -> String;
         pub(super) fn rackkit_take_decoded_pcm() -> Vec<f32>;
         pub(super) fn rackkit_perf_frame(update_ms: f32, blocks_drained: u32, history_added: u32);
+        pub(super) fn rackkit_is_mobile() -> bool;
     }
 }
 

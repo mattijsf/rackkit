@@ -284,7 +284,7 @@ mod backend {
 
     use wasm_bindgen::closure::Closure;
     use wasm_bindgen::prelude::wasm_bindgen;
-    use wasm_bindgen::JsCast as _;
+    use wasm_bindgen::{JsCast as _, JsValue};
     use web_sys::{
         AudioContext, AudioContextOptions, AudioContextState, AudioProcessingEvent,
         ScriptProcessorNode,
@@ -294,6 +294,7 @@ mod backend {
     #[wasm_bindgen]
     extern "C" {
         fn rackkit_perf_audio(cb_ms: f32);
+        fn rackkit_is_mobile() -> bool;
     }
 
     use super::{AudioCommand, AudioConfigInfo, AudioStartOptions, CallbackState, CANDIDATE_RATES};
@@ -301,7 +302,19 @@ mod backend {
     use crate::sources::{db_to_linear, SignalGenerator};
     use crate::telemetry::TelemetryBlock;
 
-    const WEB_AUDIO_BUFFER_FRAMES: u32 = 512;
+    /// Desktop keeps 512 frames (~10.7 ms @ 48 kHz) for crisp 60–165 Hz analyzers.
+    /// Mobile uses 2048 frames (~42.7 ms @ 48 kHz) + `"playback"` latency hint so main-thread
+    /// WebGL2 repaints, touch events, and GC pauses don't underrun `ScriptProcessorNode`.
+    const WEB_AUDIO_DESKTOP_BUFFER_FRAMES: u32 = 512;
+    const WEB_AUDIO_MOBILE_BUFFER_FRAMES: u32 = 2048;
+
+    fn web_audio_buffer_frames() -> u32 {
+        if rackkit_is_mobile() {
+            WEB_AUDIO_MOBILE_BUFFER_FRAMES
+        } else {
+            WEB_AUDIO_DESKTOP_BUFFER_FRAMES
+        }
+    }
 
     pub(crate) struct OutputDeviceHandle {
         ctx: AudioContext,
@@ -329,9 +342,15 @@ mod backend {
         _device_name: Option<&str>,
         preferred_rate: Option<u32>,
     ) -> Result<(OutputDeviceHandle, AudioConfigInfo), String> {
-        let ctx = if let Some(rate) = preferred_rate {
-            let opts = AudioContextOptions::new();
+        let mobile = rackkit_is_mobile();
+        let opts = AudioContextOptions::new();
+        if mobile {
+            opts.set_latency_hint(&JsValue::from_str("playback"));
+        }
+        if let Some(rate) = preferred_rate {
             opts.set_sample_rate(rate as f32);
+        }
+        let ctx = if mobile || preferred_rate.is_some() {
             AudioContext::new_with_context_options(&opts)
                 .or_else(|_| AudioContext::new())
                 .map_err(|e| format!("could not create Web AudioContext: {e:?}"))?
@@ -384,18 +403,19 @@ mod backend {
                 current_file: None,
             };
 
+            let buf_frames = web_audio_buffer_frames();
             let node = handle
                 .ctx
                 .create_script_processor_with_buffer_size_and_number_of_input_channels_and_number_of_output_channels(
-                    WEB_AUDIO_BUFFER_FRAMES,
+                    buf_frames,
                     0,
                     2,
                 )
                 .map_err(|e| format!("could not create Web Audio ScriptProcessorNode: {e:?}"))?;
 
-            let mut interleaved = vec![0.0_f32; WEB_AUDIO_BUFFER_FRAMES as usize * 2];
-            let mut left = vec![0.0_f32; WEB_AUDIO_BUFFER_FRAMES as usize];
-            let mut right = vec![0.0_f32; WEB_AUDIO_BUFFER_FRAMES as usize];
+            let mut interleaved = vec![0.0_f32; buf_frames as usize * 2];
+            let mut left = vec![0.0_f32; buf_frames as usize];
+            let mut right = vec![0.0_f32; buf_frames as usize];
 
             let closure = Closure::wrap(Box::new(move |ev: AudioProcessingEvent| {
                 let cb_start = Instant::now();

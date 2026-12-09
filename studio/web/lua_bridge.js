@@ -125,6 +125,16 @@ export function rackkitPerfAudio(cbMs) {
   perfState.audioCpuMs.push(cbMs);
 }
 
+export function rackkitIsMobile() {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return true;
+  return (
+    typeof matchMedia === "function" &&
+    matchMedia("(pointer: coarse)").matches
+  );
+}
+
 /**
  * Opens a native browser file/folder picker (<input type="file">) and queues selected files
  * for Rust WASM to drain via rackkit_take_picked_meta() + rackkit_take_picked_bytes().
@@ -292,6 +302,7 @@ export async function initLuaBridge(wasmUri = "./vendor/wasmoon/glue.wasm") {
   globalThis.rackkit_take_decoded_pcm = rackkitTakeDecodedPcm;
   globalThis.rackkit_perf_frame = rackkitPerfFrame;
   globalThis.rackkit_perf_audio = rackkitPerfAudio;
+  globalThis.rackkit_is_mobile = rackkitIsMobile;
 }
 
 /**
