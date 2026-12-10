@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.0](https://github.com/mattijsf/rackkit/compare/v1.0.1...v1.1.0) (2026-12-10)
+
+### New
+
+* **studio:** responsive compact/mobile layout (`Rack`, `Controls`, `Code`, `Visuals`, `Source` bottom navigation tabs, single-row top transport bar with mini live stereo meter, horizontal portrait Dry/Wet meters, stacked full-width touch sliders, touch-friendly fader banks with scrollbar clearance, and mobile WebAssembly `100dvh` / `visualViewport` handling)
+
 ## [1.0.1](https://github.com/mattijsf/rackkit/releases/tag/v1.0.1) (2026-12-10)
 
 ### New
