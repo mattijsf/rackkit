@@ -273,6 +273,224 @@ pub(crate) fn draw_stereo_meters(ui: &mut Ui, telemetry: &TelemetryAnalyzer) -> 
     cleared
 }
 
+/// Draws a full-width horizontal stereo Dry/Wet dBFS meter strip for compact/mobile viewports.
+/// Returns `true` if the user tapped to clear clip/peak alerts.
+pub(crate) fn draw_stereo_meters_horizontal(ui: &mut Ui, telemetry: &TelemetryAnalyzer) -> bool {
+    let width = ui.available_width().max(160.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 64.0), Sense::click());
+    let painter = ui.painter_at(rect);
+    paint_panel_bg(&painter, rect);
+
+    let wet_peak = telemetry
+        .wet_meter
+        .left
+        .peak_db
+        .max(telemetry.wet_meter.right.peak_db);
+    let summary = if telemetry.non_finite_alert {
+        "NaN / Inf!".to_string()
+    } else if telemetry.wet_meter.clipped() {
+        format!("CLIP {wet_peak:+.1} dB")
+    } else if wet_peak <= FLOOR_DB + 0.5 {
+        "-inf dB".to_string()
+    } else {
+        format!("{wet_peak:+.1} dBFS")
+    };
+    let summary_color = if telemetry.non_finite_alert || telemetry.wet_meter.clipped() {
+        CLIP_COLOR
+    } else {
+        Color32::from_rgb(175, 184, 198)
+    };
+
+    painter.text(
+        Pos2::new(rect.left() + 8.0, rect.top() + 9.0),
+        Align2::LEFT_CENTER,
+        "DRY / WET METERS",
+        FontId::monospace(9.0),
+        LABEL_TITLE,
+    );
+    painter.text(
+        Pos2::new(rect.right() - 8.0, rect.top() + 9.0),
+        Align2::RIGHT_CENTER,
+        summary,
+        FontId::monospace(9.5),
+        summary_color,
+    );
+
+    let bar_left = rect.left() + 42.0;
+    let bar_right = rect.right() - 8.0;
+    let bar_w = (bar_right - bar_left).max(40.0);
+    let bar_h = 6.0;
+    let rows = [
+        (
+            rect.top() + 18.0,
+            "DRY L",
+            Color32::from_rgb(140, 175, 220),
+            &telemetry.dry_meter.left,
+        ),
+        (
+            rect.top() + 26.0,
+            "DRY R",
+            Color32::from_rgb(140, 175, 220),
+            &telemetry.dry_meter.right,
+        ),
+        (
+            rect.top() + 36.0,
+            "WET L",
+            WET_L_COLOR,
+            &telemetry.wet_meter.left,
+        ),
+        (
+            rect.top() + 44.0,
+            "WET R",
+            WET_L_COLOR,
+            &telemetry.wet_meter.right,
+        ),
+    ];
+
+    for (y, label, lbl_color, meter) in rows {
+        painter.text(
+            Pos2::new(bar_left - 4.0, y + bar_h * 0.5),
+            Align2::RIGHT_CENTER,
+            label,
+            FontId::monospace(8.5),
+            lbl_color,
+        );
+        let bar_rect = Rect::from_min_size(Pos2::new(bar_left, y), Vec2::new(bar_w, bar_h));
+        draw_single_meter_horizontal(&painter, bar_rect, meter);
+    }
+
+    let scale_y = rect.bottom() - 6.0;
+    for db in [-60, -36, -24, -12, -6, 0, 6] {
+        let x = db_to_x(db as f32, bar_left, bar_w, METER_MIN_DB, METER_MAX_DB);
+        let color = if db == 0 {
+            Color32::from_rgb(230, 150, 100)
+        } else {
+            LABEL_DIM
+        };
+        let align = if db == -60 {
+            Align2::LEFT_CENTER
+        } else if db == 6 {
+            Align2::RIGHT_CENTER
+        } else {
+            Align2::CENTER_CENTER
+        };
+        painter.text(
+            Pos2::new(x, scale_y),
+            align,
+            format!("{db}"),
+            FontId::monospace(8.5),
+            color,
+        );
+    }
+
+    let clicked = resp.clicked();
+    resp.on_hover_text("Tap meters to clear clip / peak-hold indicators");
+    clicked
+}
+
+/// Draws a tiny live Wet L/R stereo meter pill for the compact mobile top bar.
+pub(crate) fn draw_mini_stereo_meter(ui: &mut Ui, telemetry: &TelemetryAnalyzer) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(42.0, 26.0), Sense::click());
+    let painter = ui.painter_at(rect);
+    let border = if telemetry.non_finite_alert || telemetry.wet_meter.clipped() {
+        CLIP_COLOR
+    } else if resp.hovered() {
+        Color32::from_rgb(76, 172, 150)
+    } else {
+        GRID_COLOR
+    };
+    painter.rect_filled(rect, CornerRadius::same(4), BG_CANVAS);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(4),
+        Stroke::new(1.0_f32, border),
+        egui::StrokeKind::Inside,
+    );
+
+    let inner = rect.shrink2(Vec2::new(4.0, 5.0));
+    let bar_h = 6.0;
+    let l_rect = Rect::from_min_size(inner.min, Vec2::new(inner.width(), bar_h));
+    let r_rect = Rect::from_min_size(
+        Pos2::new(inner.left(), inner.bottom() - bar_h),
+        Vec2::new(inner.width(), bar_h),
+    );
+    draw_single_meter_horizontal(&painter, l_rect, &telemetry.wet_meter.left);
+    draw_single_meter_horizontal(&painter, r_rect, &telemetry.wet_meter.right);
+    resp
+}
+
+fn draw_single_meter_horizontal(painter: &egui::Painter, rect: Rect, meter: &ChannelMeter) {
+    painter.rect_filled(rect, CornerRadius::same(1), Color32::from_rgb(26, 30, 37));
+
+    let zero_x = db_to_x(0.0, rect.left(), rect.width(), METER_MIN_DB, METER_MAX_DB);
+    painter.line_segment(
+        [
+            Pos2::new(zero_x, rect.top()),
+            Pos2::new(zero_x, rect.bottom()),
+        ],
+        Stroke::new(1.0_f32, Color32::from_rgb(120, 74, 52)),
+    );
+
+    if meter.peak_db > METER_MIN_DB {
+        let peak_x = db_to_x(
+            meter.peak_db,
+            rect.left(),
+            rect.width(),
+            METER_MIN_DB,
+            METER_MAX_DB,
+        );
+        let peak_rect = Rect::from_min_max(
+            Pos2::new(rect.left(), rect.top() + 0.5),
+            Pos2::new(peak_x, rect.bottom() - 0.5),
+        );
+        painter.rect_filled(
+            peak_rect,
+            CornerRadius::ZERO,
+            meter_color(meter.peak_db, 140),
+        );
+    }
+
+    if meter.rms_db > METER_MIN_DB {
+        let rms_x = db_to_x(
+            meter.rms_db,
+            rect.left(),
+            rect.width(),
+            METER_MIN_DB,
+            METER_MAX_DB,
+        );
+        let rms_rect = Rect::from_min_max(
+            Pos2::new(rect.left(), rect.top() + 1.0),
+            Pos2::new(rms_x, rect.bottom() - 1.0),
+        );
+        painter.rect_filled(rms_rect, CornerRadius::ZERO, meter_color(meter.rms_db, 240));
+    }
+
+    if meter.hold_db > METER_MIN_DB {
+        let hold_x = db_to_x(
+            meter.hold_db,
+            rect.left(),
+            rect.width(),
+            METER_MIN_DB,
+            METER_MAX_DB,
+        );
+        painter.line_segment(
+            [
+                Pos2::new(hold_x, rect.top() + 0.5),
+                Pos2::new(hold_x, rect.bottom() - 0.5),
+            ],
+            Stroke::new(1.6_f32, meter_color(meter.hold_db, 255)),
+        );
+    }
+
+    if meter.clipped {
+        let cap = Rect::from_min_size(
+            Pos2::new(rect.right() - 3.0, rect.top()),
+            Vec2::new(3.0, rect.height()),
+        );
+        painter.rect_filled(cap, CornerRadius::same(1), CLIP_COLOR);
+    }
+}
+
 fn draw_single_meter(painter: &egui::Painter, rect: Rect, meter: &ChannelMeter) {
     painter.rect_filled(rect, CornerRadius::same(2), Color32::from_rgb(26, 30, 37));
 
@@ -433,10 +651,15 @@ fn draw_level_history(ui: &mut Ui, telemetry: &TelemetryAnalyzer, opts: Analyzer
             Color32::from_rgb(224, 232, 242),
         );
     } else {
+        let legend = if rect.width() < 430.0 {
+            "Wet / Peak / Dry"
+        } else {
+            "Wet RMS / Peak / Dry (green=boost, red=cut)"
+        };
         painter.text(
             Pos2::new(plot.right() - 4.0, rect.top() + 4.0),
             Align2::RIGHT_TOP,
-            "Wet RMS / Peak / Dry (green=boost, red=cut)",
+            legend,
             FontId::monospace(9.0),
             LABEL_DIM,
         );
@@ -559,10 +782,15 @@ fn draw_gain_stereo_history(ui: &mut Ui, telemetry: &TelemetryAnalyzer, opts: An
     draw_gain_delta_subplot(&painter, top_plot, telemetry, start, count);
     draw_stereo_width_subplot(&painter, bot_plot, telemetry, start, count, opts.show_dry);
 
+    let title = if rect.width() < 460.0 {
+        format!("Δ GAIN & STEREO {span_secs}s")
+    } else {
+        format!("Δ GAIN (dB) & STEREO WIDTH  {span_secs}s")
+    };
     painter.text(
         Pos2::new(inner.left() + 4.0, rect.top() + 4.0),
         Align2::LEFT_TOP,
-        format!("Δ GAIN (dB) & STEREO WIDTH  {span_secs}s"),
+        title,
         FontId::monospace(10.0),
         LABEL_TITLE,
     );
@@ -592,10 +820,15 @@ fn draw_gain_stereo_history(ui: &mut Ui, telemetry: &TelemetryAnalyzer, opts: An
             Color32::from_rgb(224, 232, 242),
         );
     } else {
+        let legend = if rect.width() < 460.0 {
+            "W=Gold Dry=Blue Corr=Viol"
+        } else {
+            "Gold=Wet Width  Blue=Dry Width  Violet=Phase Corr"
+        };
         painter.text(
             Pos2::new(inner.right() - 4.0, rect.top() + 4.0),
             Align2::RIGHT_TOP,
-            "Gold=Wet Width  Blue=Dry Width  Violet=Phase Corr",
+            legend,
             FontId::monospace(8.8),
             LABEL_DIM,
         );
@@ -640,10 +873,15 @@ fn draw_level_histogram(ui: &mut Ui, telemetry: &TelemetryAnalyzer, opts: Analyz
     let hist = &telemetry.histogram;
     draw_histogram_bars(&painter, plot, hist, opts.show_dry);
 
+    let hist_title = if rect.width() < 430.0 {
+        "HISTOGRAM (dBFS)"
+    } else {
+        "LEVEL HISTOGRAM  (dBFS)"
+    };
     painter.text(
         Pos2::new(plot.left() + 2.0, rect.top() + 4.0),
         Align2::LEFT_TOP,
-        "LEVEL HISTOGRAM  (dBFS)",
+        hist_title,
         FontId::monospace(10.0),
         LABEL_TITLE,
     );
@@ -658,10 +896,14 @@ fn draw_level_histogram(ui: &mut Ui, telemetry: &TelemetryAnalyzer, opts: Analyz
             LevelHistogram::median_db(&hist.dry_bins),
             LevelHistogram::median_db(&hist.wet_bins),
         ) {
+            (Some(d), Some(w)) if rect.width() < 430.0 => {
+                format!("Med {d:.0}/{w:.0} dB")
+            }
             (Some(d), Some(w)) => format!(
                 "Med Dry {d:.1} / Wet {w:.1} dB  |  Crest {:.1} -> {:.1} dB",
                 hist.dry_crest_db, hist.wet_crest_db
             ),
+            _ if rect.width() < 430.0 => "Dry (blue) vs Wet (teal)".to_string(),
             _ => "Dry (blue) vs Wet (teal)  |  Gold = Wet median".to_string(),
         };
         med_str
@@ -782,10 +1024,15 @@ fn draw_eq_diff(
             Color32::from_rgb(225, 232, 242),
         );
     } else {
+        let legend = if rect.width() < 430.0 {
+            "Boost / Cut"
+        } else {
+            "Green = Boost  Coral = Cut"
+        };
         painter.text(
             Pos2::new(plot.right() - 4.0, rect.top() + 4.0),
             Align2::RIGHT_TOP,
-            "Green = Boost  Coral = Cut",
+            legend,
             FontId::monospace(9.0),
             LABEL_DIM,
         );
@@ -903,10 +1150,11 @@ fn draw_spectrogram(
             Color32::from_rgb(225, 232, 242),
         );
     } else {
-        let legend = if opts.spectro_diff_mode {
-            "Blue=Cut  Dark=0dB  Green/Gold=Boost"
-        } else {
-            "Dark=-84dB  Teal=-36dB  Gold=0dB"
+        let legend = match (opts.spectro_diff_mode, rect.width() < 450.0) {
+            (true, true) => "Blue=−  0dB  Grn=+",
+            (true, false) => "Blue=Cut  Dark=0dB  Green/Gold=Boost",
+            (false, true) => "-84  -36  0 dB",
+            (false, false) => "Dark=-84dB  Teal=-36dB  Gold=0dB",
         };
         painter.text(
             Pos2::new(plot.right() - 4.0, rect.top() + 4.0),
@@ -1603,8 +1851,8 @@ fn draw_histogram_bars(painter: &egui::Painter, plot: Rect, hist: &LevelHistogra
 
 fn allocate_plot_canvas(ui: &mut Ui) -> (Rect, egui::Response) {
     let desired = Vec2::new(
-        ui.available_width().max(180.0),
-        ui.available_height().clamp(140.0, 360.0),
+        ui.available_width().max(140.0),
+        ui.available_height().clamp(115.0, 760.0),
     );
     ui.allocate_exact_size(desired, Sense::hover())
 }
@@ -1622,6 +1870,11 @@ fn paint_panel_bg(painter: &egui::Painter, rect: Rect) {
 fn db_to_y(db: f32, top: f32, height: f32, min_db: f32, max_db: f32) -> f32 {
     let norm = ((db - min_db) / (max_db - min_db)).clamp(0.0, 1.0);
     top + (1.0 - norm) * height
+}
+
+fn db_to_x(db: f32, left: f32, width: f32, min_db: f32, max_db: f32) -> f32 {
+    let norm = ((db - min_db) / (max_db - min_db)).clamp(0.0, 1.0);
+    left + norm * width
 }
 
 fn hz_to_x(hz: f32, left: f32, width: f32, min_hz: f32, max_hz: f32) -> f32 {

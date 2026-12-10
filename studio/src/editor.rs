@@ -450,12 +450,22 @@ pub(crate) fn draw_lua_editor(
 
     // Reserve fixed space at the bottom for the REPL arg tweaker, 2-row footer, and optional drawers.
     let arg_bar_h = if state.show_live_view { 32.0 } else { 0.0 };
-    let api_drawer_h = if state.show_api_ref { 170.0 } else { 0.0 };
+    let api_drawer_h = if state.show_api_ref {
+        170.0_f32.min((ui.available_height() * 0.36).max(110.0))
+    } else {
+        0.0
+    };
     let footer_h = 44.0;
-    let extra_gaps = if arg_bar_h > 0.0 { 14.0 } else { 10.0 };
+    let block_gap = 2.0_f32;
+    let step_gap = ui.spacing().item_spacing.y + block_gap;
+    let gap_count = 1
+        + usize::from(pinned_strip_h > 0.0)
+        + usize::from(arg_bar_h > 0.0)
+        + usize::from(api_drawer_h > 0.0);
+    let extra_gaps = step_gap * gap_count as f32 + 2.0;
     let editor_h =
         (ui.available_height() - footer_h - arg_bar_h - api_drawer_h - pinned_strip_h - extra_gaps)
-            .max(120.0);
+            .max(100.0);
 
     // 1. Apply any pending snippet insertion or jump-to-line triggered from the drawers/footer.
     let mut force_cursor = apply_pending_editor_actions(source, state, &mut changed);
@@ -527,14 +537,14 @@ pub(crate) fn draw_lua_editor(
     // 4b. Optional pinned Strudel-style expanded live probe strip.
     if pinned_strip_h > 0.0 {
         if let Some(lv) = active_live {
-            ui.add_space(4.0);
+            ui.add_space(block_gap);
             draw_pinned_probes_strip(ui, lv, &mut state.pinned_probe_lines);
         }
     }
 
     // 4c. Fixed-height REPL-like API argument & parameter option tweaker bar.
     if arg_bar_h > 0.0 {
-        ui.add_space(4.0);
+        ui.add_space(block_gap);
         if draw_api_arg_tweaker_bar(ui, source, id_salt, text_id, arg_bar_h, state) {
             changed = true;
             fast_compile = true;
@@ -542,7 +552,7 @@ pub(crate) fn draw_lua_editor(
     }
 
     // 5. Fixed-height live signature / diagnostic footer (never shifts editor layout).
-    ui.add_space(4.0);
+    ui.add_space(block_gap);
     let probe_count = active_live.map_or(0, |lv| lv.runtime.readouts.len());
     draw_editor_footer(
         ui,
@@ -557,7 +567,7 @@ pub(crate) fn draw_lua_editor(
 
     // 6. Optional Quick API Reference & Snippet Inserter drawer.
     if state.show_api_ref {
-        ui.add_space(4.0);
+        ui.add_space(block_gap);
         draw_api_reference_drawer(ui, state, api_drawer_h);
     }
 
@@ -2728,7 +2738,7 @@ fn draw_api_arg_tweaker_bar(
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(egui::Margin::symmetric(8, 4))
                 .show(ui, |ui| {
-                    ui.set_min_size(Vec2::new((ui.available_width() - 2.0).max(100.0), inner_h));
+                    ui.set_min_size(Vec2::new(ui.available_width().max(100.0), inner_h));
                     ui.set_max_height(inner_h);
                     if let Some(insp) = inspection {
                         if draw_inspected_call_controls(ui, source, id_salt, text_id, &insp, state)
@@ -3438,7 +3448,7 @@ fn draw_editor_footer(
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.set_min_size(egui::Vec2::new(
-                        (ui.available_width() - 2.0).max(100.0),
+                        ui.available_width().max(100.0),
                         inner_h,
                     ));
                     ui.set_max_height(inner_h);
@@ -3486,18 +3496,20 @@ fn draw_editor_footer(
                                     .small()
                                     .color(Color32::from_rgb(112, 212, 166)),
                             );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.label(
-                                        RichText::new(
-                                            "Ctrl/Opt+Space complete · Alt+drag numbers · Cmd/Ctrl+Enter apply",
-                                        )
-                                        .small()
-                                        .weak(),
-                                    );
-                                },
-                            );
+                            if ui.available_width() >= 280.0 {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(
+                                                "Ctrl/Opt+Space complete · Alt+drag numbers · Cmd/Ctrl+Enter apply",
+                                            )
+                                            .small()
+                                            .weak(),
+                                        );
+                                    },
+                                );
+                            }
                         });
                         let detail = if probe_count > 0 {
                             format!(
@@ -3572,10 +3584,17 @@ fn draw_api_reference_drawer(ui: &mut Ui, state: &mut EditorState, height: f32) 
         .corner_radius(CornerRadius::same(5))
         .inner_margin(egui::Margin::same(6))
         .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
             ui.set_min_height(height - 14.0);
             ui.horizontal(|ui| {
+                let heading = if ui.available_width() < 460.0 {
+                    "LUA API (tap to insert)"
+                } else {
+                    "RACKKIT LUA API (click to insert at cursor)"
+                };
+                let filter_w = (ui.available_width() * 0.38).clamp(86.0, 140.0);
                 ui.label(
-                    RichText::new("RACKKIT LUA API (click to insert at cursor)")
+                    RichText::new(heading)
                         .small()
                         .strong()
                         .color(Color32::from_rgb(112, 214, 228)),
@@ -3586,7 +3605,7 @@ fn draw_api_reference_drawer(ui: &mut Ui, state: &mut EditorState, height: f32) 
                     }
                     ui.add(
                         TextEdit::singleline(&mut state.api_filter)
-                            .desired_width(140.0)
+                            .desired_width(filter_w)
                             .hint_text("Filter API…"),
                     );
                 });

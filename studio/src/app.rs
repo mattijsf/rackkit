@@ -30,10 +30,29 @@ use crate::state::PersistedState;
 use crate::telemetry::TelemetryAnalyzer;
 use crate::tracks::{format_duration, TrackLibrary};
 use crate::visuals::{
-    draw_analyzer_pane, draw_stereo_meters, AnalyzerOptions, AnalyzerView, ScopeOptions,
-    SpectrogramCache,
+    draw_analyzer_pane, draw_mini_stereo_meter, draw_stereo_meters, draw_stereo_meters_horizontal,
+    AnalyzerOptions, AnalyzerView, ScopeOptions, SpectrogramCache,
 };
 use crate::widgets::{draw_plugin_controls, ControlAction};
+
+/// Viewport dimensions below which `rackkit-studio` switches to its single-column compact/mobile layout.
+const COMPACT_WIDTH_THRESHOLD: f32 = 820.0;
+const COMPACT_HEIGHT_THRESHOLD: f32 = 520.0;
+
+fn is_compact_layout(ctx: &Context) -> bool {
+    let rect = ctx.screen_rect();
+    rect.width() < COMPACT_WIDTH_THRESHOLD || rect.height() < COMPACT_HEIGHT_THRESHOLD
+}
+
+/// Active workspace tab when running in compact/mobile layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MobileTab {
+    Rack,
+    Controls,
+    Code,
+    Visuals,
+    Source,
+}
 
 /// Center-pane view mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,6 +168,9 @@ pub struct StudioApp {
     auto_compile: bool,
     format_on_save: bool,
     view_mode: ViewMode,
+    mobile_tab: MobileTab,
+    mobile_dual_analyzers: bool,
+    compact_layout: bool,
     editor_state: EditorState,
     live_probe: LiveProbeRuntime,
     library: Vec<LibraryEntry>,
@@ -239,6 +261,9 @@ impl StudioApp {
             auto_compile: init.auto_compile,
             format_on_save: init.format_on_save,
             view_mode,
+            mobile_tab: MobileTab::Controls,
+            mobile_dual_analyzers: false,
+            compact_layout: false,
             editor_state,
             live_probe: LiveProbeRuntime::empty(),
             library: discover_library(),
@@ -1320,7 +1345,12 @@ impl StudioApp {
     }
 
     fn update_live_probe(&mut self) {
-        if !self.editor_state.show_live_view || self.view_mode == ViewMode::Controls {
+        let editor_hidden = if self.compact_layout {
+            self.mobile_tab != MobileTab::Code
+        } else {
+            self.view_mode == ViewMode::Controls
+        };
+        if !self.editor_state.show_live_view || editor_hidden {
             return;
         }
         let Some(slot_idx) = self.selected_slot else {
@@ -2714,7 +2744,7 @@ impl StudioApp {
                     .stroke(Stroke::new(1.0_f32, Color32::from_rgb(40, 45, 54))),
             )
             .show(ctx, |ui| {
-                self.draw_analyzer_toolbar(ui);
+                self.draw_analyzer_toolbar(ui, true, false);
 
                 ui.add_space(4.0);
                 let sr = self.active_sample_rate();
@@ -2783,21 +2813,39 @@ impl StudioApp {
         paint_border_pill_horizontal(ctx, rect.top(), rect.x_range());
     }
 
-    fn draw_analyzer_toolbar(&mut self, ui: &mut Ui) {
-        let has_scope =
-            self.left_analyzer == AnalyzerView::Scope || self.right_analyzer == AnalyzerView::Scope;
-        let has_history =
-            self.left_analyzer.uses_history_span() || self.right_analyzer.uses_history_span();
+    fn draw_analyzer_toolbar(&mut self, ui: &mut Ui, dual_visible: bool, allow_dual_toggle: bool) {
+        let has_scope = self.left_analyzer == AnalyzerView::Scope
+            || (dual_visible && self.right_analyzer == AnalyzerView::Scope);
+        let has_history = self.left_analyzer.uses_history_span()
+            || (dual_visible && self.right_analyzer.uses_history_span());
         let has_spectro = self.left_analyzer == AnalyzerView::Spectrogram
-            || self.right_analyzer == AnalyzerView::Spectrogram;
+            || (dual_visible && self.right_analyzer == AnalyzerView::Spectrogram);
 
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("ANALYZERS").small().strong().weak());
-            ui.separator();
+            if self.compact_layout {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.spacing_mut().button_padding = egui::vec2(5.0, 2.0);
+            } else {
+                ui.label(RichText::new("ANALYZERS").small().strong().weak());
+                ui.separator();
+            }
             ui.checkbox(&mut self.telemetry.frozen, "Freeze");
-            ui.checkbox(&mut self.analyzer_opts.show_dry, "Dry Overlay");
+            let dry_lbl = if self.compact_layout {
+                "Dry"
+            } else {
+                "Dry Overlay"
+            };
+            let peak_lbl = if self.compact_layout {
+                "Peak"
+            } else {
+                "Peak Hold"
+            };
+            ui.checkbox(&mut self.analyzer_opts.show_dry, dry_lbl);
             self.scope_opts.show_dry = self.analyzer_opts.show_dry;
-            ui.checkbox(&mut self.analyzer_opts.show_peak_hold, "Peak Hold");
+            ui.checkbox(&mut self.analyzer_opts.show_peak_hold, peak_lbl);
+            if allow_dual_toggle {
+                ui.checkbox(&mut self.mobile_dual_analyzers, "Dual");
+            }
 
             if has_history {
                 ui.separator();
@@ -2851,7 +2899,9 @@ impl StudioApp {
                 }
             }
 
-            ui.separator();
+            if !self.compact_layout {
+                ui.separator();
+            }
             if ui
                 .small_button("Clear")
                 .on_hover_text("Reset peak holds, clips, loudness histogram, and scrolling history")
@@ -2894,7 +2944,7 @@ impl StudioApp {
 
                 self.draw_slot_header(ui, slot_idx);
                 ui.add_space(6.0);
-                self.draw_slot_diagnostics(ui, slot_idx);
+                self.draw_slot_diagnostics(ui, slot_idx, self.view_mode == ViewMode::Controls);
 
                 match self.view_mode {
                     ViewMode::Controls => {
@@ -3051,10 +3101,10 @@ impl StudioApp {
         }
     }
 
-    fn draw_slot_diagnostics(&mut self, ui: &mut Ui, slot_idx: usize) {
+    fn draw_slot_diagnostics(&mut self, ui: &mut Ui, slot_idx: usize, show_refusal_banner: bool) {
         // When the editor is visible (Code/Split), refusal errors render inside the editor's
         // fixed-height diagnostic footer so typing never shifts the code layout.
-        if self.view_mode == ViewMode::Controls {
+        if show_refusal_banner {
             let refusal = self.slots[slot_idx].refusal.clone();
             let has_running_fallback = self.slots[slot_idx].rack_plugin_id.is_some();
             if let Some(err) = refusal {
@@ -3064,6 +3114,12 @@ impl StudioApp {
                     None
                 };
                 draw_error_banner(ui, err.stage, err.line, &err.message, note);
+                if self.compact_layout && self.mobile_tab != MobileTab::Code {
+                    ui.add_space(4.0);
+                    if ui.button("Open in Code").clicked() {
+                        self.mobile_tab = MobileTab::Code;
+                    }
+                }
                 ui.add_space(6.0);
             }
         }
@@ -3339,6 +3395,990 @@ impl StudioApp {
         (do_compile, do_save, do_save_as, do_reload, do_format)
     }
 
+    fn draw_mobile_layout(&mut self, ctx: &Context) {
+        self.draw_mobile_top_bar(ctx);
+        self.draw_mobile_nav_bar(ctx);
+        self.draw_mobile_central(ctx);
+    }
+
+    fn draw_mobile_top_bar(&mut self, ctx: &Context) {
+        TopBottomPanel::top("mobile_transport_bar")
+            .frame(
+                Frame::new()
+                    .fill(Color32::from_rgb(22, 25, 31))
+                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(42, 47, 56))),
+            )
+            .show(ctx, |ui| {
+                let narrow = ui.available_width() < 350.0;
+                let row_h = 28.0;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), row_h),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.spacing_mut().interact_size.y = row_h;
+                        paint_brand_icon(ui, 26.0);
+
+                        let play_label = match (self.source_params.playing, narrow) {
+                            (true, true) => "⏸",
+                            (true, false) => "⏸ Pause",
+                            (false, true) => "▶",
+                            (false, false) => "▶ Play",
+                        };
+                        let play_fill = if self.source_params.playing {
+                            Color32::from_rgb(32, 92, 72)
+                        } else {
+                            Color32::from_rgb(38, 45, 56)
+                        };
+                        let play_w = if narrow { 36.0 } else { 70.0 };
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(play_label).strong())
+                                    .min_size(egui::vec2(play_w, row_h))
+                                    .fill(play_fill),
+                            )
+                            .clicked()
+                        {
+                            self.source_params.playing = !self.source_params.playing;
+                            if self.source_params.playing {
+                                if let Some(audio) = &self.audio {
+                                    audio.resume_if_suspended();
+                                }
+                            }
+                            self.sync_source_params();
+                        }
+
+                        let bypass_fill = if self.bypass {
+                            Color32::from_rgb(162, 102, 28)
+                        } else {
+                            Color32::from_rgb(38, 45, 56)
+                        };
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(if self.bypass { "DRY" } else { "WET" }).strong(),
+                                )
+                                .min_size(egui::vec2(46.0, row_h))
+                                .fill(bypass_fill),
+                            )
+                            .on_hover_text("Toggle A/B dry/wet bypass")
+                            .clicked()
+                        {
+                            self.bypass = !self.bypass;
+                            self.send_audio(AudioCommand::SetBypass(self.bypass));
+                        }
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            self.draw_mobile_top_right(ui);
+                        });
+                    },
+                );
+            });
+    }
+
+    fn draw_mobile_top_right(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if self.telemetry.non_finite_alert {
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("⚠ NaN").small().color(Color32::WHITE))
+                        .min_size(egui::vec2(0.0, 26.0))
+                        .fill(Color32::from_rgb(185, 42, 48)),
+                )
+                .clicked()
+            {
+                self.telemetry.clear_alerts();
+            }
+        } else if self.audio.is_none() {
+            if ui
+                .add(egui::Button::new("Retry").min_size(egui::vec2(0.0, 26.0)))
+                .clicked()
+            {
+                self.reconnect_audio();
+            }
+        } else {
+            let cpu = self.telemetry.cpu;
+            let cpu_color = if cpu.load_pct_ema > 80.0 {
+                Color32::from_rgb(242, 86, 94)
+            } else if cpu.load_pct_ema > 40.0 {
+                Color32::from_rgb(242, 194, 72)
+            } else {
+                Color32::from_rgb(122, 214, 174)
+            };
+            if ui
+                .add(
+                    egui::Label::new(
+                        RichText::new(format!("{:.0}%", cpu.load_pct_ema))
+                            .monospace()
+                            .small()
+                            .color(cpu_color),
+                    )
+                    .sense(egui::Sense::click()),
+                )
+                .on_hover_text("DSP CPU load — tap for audio settings")
+                .clicked()
+            {
+                self.mobile_tab = MobileTab::Source;
+            }
+        }
+
+        if draw_mini_stereo_meter(ui, &self.telemetry)
+            .on_hover_text("Live Wet L/R meter — tap for Visuals")
+            .clicked()
+        {
+            self.mobile_tab = MobileTab::Visuals;
+        }
+
+        if ui
+            .add(egui::Button::new("⟲").min_size(egui::vec2(28.0, 28.0)))
+            .on_hover_text("Reset generator / audio cursor")
+            .clicked()
+        {
+            self.send_audio(AudioCommand::ResetGenerator);
+        }
+    }
+
+    fn draw_mobile_nav_bar(&mut self, ctx: &Context) {
+        let slot_dirty = self
+            .selected_slot
+            .and_then(|i| self.slots.get(i))
+            .is_some_and(EffectSlot::is_dirty);
+        let slot_err = self
+            .selected_slot
+            .and_then(|i| self.slots.get(i))
+            .is_some_and(|s| s.refusal.is_some());
+        let clipped = self.telemetry.wet_meter.clipped() || self.telemetry.non_finite_alert;
+
+        TopBottomPanel::bottom("mobile_nav_bar")
+            .frame(
+                Frame::new()
+                    .fill(Color32::from_rgb(19, 22, 28))
+                    .inner_margin(egui::Margin::symmetric(8, 5))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(42, 47, 56))),
+            )
+            .show(ctx, |ui| {
+                let wide_labels = ui.available_width() >= 410.0;
+                let rack_lbl = if self.slots.len() > 1 && wide_labels {
+                    format!("Rack ({})", self.slots.len())
+                } else {
+                    "Rack".to_string()
+                };
+                let code_lbl = if slot_dirty {
+                    "Code •".to_string()
+                } else {
+                    "Code".to_string()
+                };
+                let tabs = [
+                    (MobileTab::Rack, rack_lbl.as_str(), false),
+                    (MobileTab::Controls, "Controls", false),
+                    (MobileTab::Code, code_lbl.as_str(), slot_err),
+                    (MobileTab::Visuals, "Visuals", clipped),
+                    (MobileTab::Source, "Source", false),
+                ];
+
+                ui.columns(5, |cols| {
+                    for (col, (tab, label, alert)) in cols.iter_mut().zip(tabs) {
+                        let active = self.mobile_tab == tab;
+                        let fill = if active {
+                            Color32::from_rgb(24, 62, 54)
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        let text_color = if alert {
+                            Color32::from_rgb(245, 118, 118)
+                        } else if active {
+                            Color32::from_rgb(122, 240, 200)
+                        } else {
+                            Color32::from_rgb(162, 172, 188)
+                        };
+                        let rich = if active {
+                            RichText::new(label).small().strong().color(text_color)
+                        } else {
+                            RichText::new(label).small().color(text_color)
+                        };
+                        let resp = col.add_sized(
+                            egui::vec2(col.available_width(), 34.0),
+                            egui::Button::new(rich)
+                                .fill(fill)
+                                .stroke(Stroke::NONE)
+                                .corner_radius(CornerRadius::same(5)),
+                        );
+                        if active {
+                            let r = resp.rect;
+                            col.painter().rect_filled(
+                                egui::Rect::from_min_size(
+                                    egui::pos2(r.left() + 8.0, r.top()),
+                                    egui::vec2((r.width() - 16.0).max(8.0), 2.0),
+                                ),
+                                CornerRadius::same(1),
+                                Color32::from_rgb(92, 224, 184),
+                            );
+                        }
+                        if resp.clicked() {
+                            self.mobile_tab = tab;
+                        }
+                    }
+                });
+            });
+    }
+
+    fn draw_mobile_central(&mut self, ctx: &Context) {
+        CentralPanel::default()
+            .frame(
+                Frame::new()
+                    .fill(Color32::from_rgb(24, 27, 34))
+                    .inner_margin(egui::Margin::same(8)),
+            )
+            .show(ctx, |ui| {
+                if let Some(err) = &self.audio_error {
+                    draw_error_banner(
+                        ui,
+                        "Audio Output Unavailable",
+                        None,
+                        err,
+                        Some("Tap 'Retry' in the top bar or check audio permissions."),
+                    );
+                    ui.add_space(6.0);
+                }
+
+                match self.mobile_tab {
+                    MobileTab::Rack => self.draw_mobile_rack_tab(ui),
+                    MobileTab::Controls => self.draw_mobile_controls_tab(ui),
+                    MobileTab::Code => self.draw_mobile_code_tab(ui),
+                    MobileTab::Visuals => self.draw_mobile_visuals_tab(ui),
+                    MobileTab::Source => self.draw_mobile_source_tab(ui),
+                }
+            });
+    }
+
+    fn draw_mobile_empty_slot(&mut self, ui: &mut Ui) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(32.0);
+            ui.label(RichText::new("No effect selected.").weak().size(15.0));
+            ui.add_space(10.0);
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("Browse Effects").strong())
+                        .min_size(egui::vec2(160.0, 34.0))
+                        .fill(Color32::from_rgb(32, 82, 72)),
+                )
+                .clicked()
+            {
+                self.mobile_tab = MobileTab::Rack;
+            }
+        });
+    }
+
+    fn draw_mobile_controls_tab(&mut self, ui: &mut Ui) {
+        let Some(slot_idx) = self.selected_slot else {
+            self.draw_mobile_empty_slot(ui);
+            return;
+        };
+        self.draw_mobile_slot_header(ui, slot_idx);
+        ui.add_space(6.0);
+        self.draw_slot_diagnostics(ui, slot_idx, true);
+        self.draw_controls_pane(ui, slot_idx);
+    }
+
+    fn draw_mobile_slot_header(&mut self, ui: &mut Ui, slot_idx: usize) {
+        let mut trigger_verify = false;
+        let mut toggle_effect: Option<(usize, bool)> = None;
+        let mut next_selected: Option<usize> = None;
+
+        let rack_idx = self.slots[slot_idx]
+            .rack_plugin_id
+            .as_deref()
+            .and_then(|id| self.rack_index_by_id(id));
+
+        ui.horizontal(|ui| {
+            if let Some(r_idx) = rack_idx {
+                let mut on = self.rack.effects()[r_idx].on;
+                if ui.checkbox(&mut on, "").changed() {
+                    toggle_effect = Some((r_idx, on));
+                }
+            }
+            let title = rack_idx.map_or_else(
+                || self.slots[slot_idx].title.clone(),
+                |r| self.rack.effects()[r].plugin.info.name.clone(),
+            );
+            if self.slots.len() > 1 {
+                let combo_w = (ui.available_width() - 108.0).clamp(110.0, 220.0);
+                ComboBox::from_id_salt("mobile_slot_switcher")
+                    .width(combo_w)
+                    .selected_text(RichText::new(&title).strong())
+                    .show_ui(ui, |ui| {
+                        for (i, slot) in self.slots.iter().enumerate() {
+                            if ui.selectable_label(i == slot_idx, &slot.title).clicked() {
+                                next_selected = Some(i);
+                            }
+                        }
+                    });
+            } else {
+                ui.add(egui::Label::new(RichText::new(&title).strong().size(16.0)).truncate());
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.slots[slot_idx].verifying {
+                    ui.spinner();
+                } else if ui
+                    .button("✔ Verify")
+                    .on_hover_text("Run multi-rate checks and 10s CPU benchmark")
+                    .clicked()
+                {
+                    trigger_verify = true;
+                }
+            });
+        });
+
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if let Some(stats) = &self.slots[slot_idx].stats {
+                let (instr_label, instr_color, instr_tip) = format_instr_badge(stats);
+                ui.label(
+                    RichText::new(instr_label)
+                        .monospace()
+                        .small()
+                        .color(instr_color),
+                )
+                .on_hover_text(instr_tip);
+                let block_color = if stats.block >= 32 {
+                    Color32::from_rgb(96, 220, 168)
+                } else {
+                    Color32::from_rgb(242, 194, 86)
+                };
+                ui.label(
+                    RichText::new(format!("b={}", stats.block))
+                        .monospace()
+                        .small()
+                        .color(block_color),
+                );
+            }
+            if let Some(r_idx) = rack_idx {
+                let about = &self.rack.effects()[r_idx].plugin.info.about;
+                if !about.is_empty() {
+                    ui.label(RichText::new(about).small().weak());
+                }
+            }
+        });
+
+        if let Some((r_idx, on)) = toggle_effect {
+            self.rack.set_on(r_idx, on);
+        }
+        if let Some(idx) = next_selected {
+            self.selected_slot = Some(idx);
+        }
+        if trigger_verify {
+            self.start_verify(slot_idx);
+        }
+    }
+
+    fn draw_mobile_code_tab(&mut self, ui: &mut Ui) {
+        let Some(slot_idx) = self.selected_slot else {
+            self.draw_mobile_empty_slot(ui);
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&self.slots[slot_idx].title)
+                        .strong()
+                        .size(14.0),
+                )
+                .truncate(),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.slots[slot_idx].compiling {
+                    ui.spinner();
+                    ui.label(RichText::new("Compiling…").small().weak());
+                } else if self.slots[slot_idx].refusal.is_some() {
+                    ui.label(
+                        RichText::new("⚠ Refused")
+                            .small()
+                            .color(Color32::from_rgb(245, 118, 118)),
+                    );
+                } else if let Some(stats) = &self.slots[slot_idx].stats {
+                    let (lbl, color, _) = format_instr_badge(stats);
+                    ui.label(RichText::new(lbl).monospace().small().color(color));
+                }
+            });
+        });
+        ui.add_space(4.0);
+        self.draw_slot_diagnostics(ui, slot_idx, false);
+        self.draw_editor_pane(ui, slot_idx);
+    }
+
+    fn draw_mobile_rack_tab(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size.y = 30.0;
+            ui.spacing_mut().button_padding = egui::vec2(10.0, 5.0);
+            if ui
+                .add(egui::Button::new("Open .lua…").min_size(egui::vec2(0.0, 30.0)))
+                .clicked()
+            {
+                self.pick_and_open_lua();
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if ui
+                .add(egui::Button::new("Folder…").min_size(egui::vec2(0.0, 30.0)))
+                .clicked()
+            {
+                self.pick_and_open_folder();
+            }
+            ui.menu_button("+ New", |ui| {
+                for tpl in TEMPLATES {
+                    if ui.button(tpl.name).clicked() {
+                        self.create_from_template(tpl, true);
+                        self.mobile_tab = MobileTab::Code;
+                        ui.close_menu();
+                    }
+                }
+            });
+        });
+
+        ui.add_space(6.0);
+        ScrollArea::vertical()
+            .id_salt("mobile_rack_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                self.draw_mobile_loaded_effects(ui);
+                ui.add_space(8.0);
+                self.draw_mobile_library(ui);
+                ui.add_space(8.0);
+                self.draw_mobile_tracks(ui);
+            });
+    }
+
+    fn draw_mobile_loaded_effects(&mut self, ui: &mut Ui) {
+        let mut action: Option<LoadedEffectAction> = None;
+        let slot_count = self.slots.len();
+
+        draw_mobile_card(ui, |ui| {
+            let heading = format!("LOADED EFFECTS ({slot_count})");
+            ui.label(RichText::new(heading).small().strong().weak());
+            ui.add_space(4.0);
+
+            if self.slots.is_empty() {
+                ui.label(
+                    RichText::new("Pick an effect from the library below to load it.")
+                        .small()
+                        .weak()
+                        .italics(),
+                );
+                return;
+            }
+
+            for (idx, slot) in self.slots.iter().enumerate() {
+                let is_selected = self.selected_slot == Some(idx);
+                let rack_on = slot
+                    .rack_plugin_id
+                    .as_deref()
+                    .and_then(|id| self.rack_index_by_id(id))
+                    .is_some_and(|r| self.rack.effects()[r].on);
+                draw_mobile_loaded_row(
+                    ui,
+                    idx,
+                    slot_count,
+                    slot,
+                    is_selected,
+                    rack_on,
+                    &mut action,
+                );
+            }
+        });
+
+        if let Some(act) = action {
+            let jump_controls = matches!(act, LoadedEffectAction::Select(_));
+            self.apply_loaded_effect_action(act);
+            if jump_controls {
+                self.mobile_tab = MobileTab::Controls;
+            }
+        }
+    }
+
+    fn draw_mobile_library(&mut self, ui: &mut Ui) {
+        let mut clicked_entry: Option<LibraryEntry> = None;
+        draw_mobile_card(ui, |ui| {
+            ui.label(RichText::new("EFFECT LIBRARY").small().strong().weak());
+            ui.add_space(4.0);
+            if self.library.is_empty() {
+                ui.label(
+                    RichText::new("No bundled effects found.")
+                        .small()
+                        .weak()
+                        .italics(),
+                );
+                return;
+            }
+            for category in ["Effects", "Test Fixtures"] {
+                let entries: Vec<&LibraryEntry> = self
+                    .library
+                    .iter()
+                    .filter(|e| e.category == category)
+                    .collect();
+                if entries.is_empty() {
+                    continue;
+                }
+                egui::CollapsingHeader::new(RichText::new(category).strong())
+                    .id_salt(("mobile_library_cat", category))
+                    .default_open(category == "Effects")
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        for entry in entries {
+                            let is_loaded = self
+                                .slots
+                                .iter()
+                                .any(|s| s.path.as_deref() == Some(entry.path.as_path()));
+                            let label = if is_loaded {
+                                RichText::new(format!("• {}", entry.name))
+                                    .color(Color32::from_rgb(138, 226, 198))
+                            } else {
+                                RichText::new(&entry.name)
+                            };
+                            let btn = egui::Button::new(label)
+                                .min_size(egui::vec2(ui.available_width(), 30.0))
+                                .fill(if is_loaded {
+                                    Color32::from_rgb(24, 46, 42)
+                                } else {
+                                    Color32::from_rgb(29, 34, 42)
+                                });
+                            if ui.add(btn).clicked() {
+                                clicked_entry = Some(entry.clone());
+                            }
+                        }
+                    });
+            }
+        });
+        if let Some(entry) = clicked_entry {
+            self.open_library_entry(&entry, true);
+            self.mobile_tab = MobileTab::Controls;
+        }
+    }
+
+    fn draw_mobile_tracks(&mut self, ui: &mut Ui) {
+        let mut action: Option<TrackSidebarAction> = None;
+        draw_mobile_card(ui, |ui| {
+            self.draw_audio_tracks_header(ui);
+            if self.creating_track_group {
+                self.draw_new_group_inline(ui);
+            }
+            ui.add_space(4.0);
+            let groups: Vec<String> = self.track_library.groups().to_vec();
+            let loaded_path = self.decoded_audio.as_ref().map(|d| d.path.as_path());
+            let active_is_file = self.source_params.kind == SourceKind::AudioFile;
+            if self.track_library.is_empty() {
+                ui.label(
+                    RichText::new("Tap + Add to import WAV, FLAC, MP3, OGG, or M4A tracks.")
+                        .small()
+                        .weak()
+                        .italics(),
+                );
+                return;
+            }
+            for group in &groups {
+                let members: Vec<usize> = self
+                    .track_library
+                    .tracks()
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, t)| (t.group.as_deref() == Some(group.as_str())).then_some(i))
+                    .collect();
+                draw_sidebar_track_group(
+                    ui,
+                    group,
+                    &members,
+                    self.track_library.tracks(),
+                    &groups,
+                    &mut self.renaming_group,
+                    active_is_file,
+                    loaded_path,
+                    &mut action,
+                );
+            }
+            let ungrouped: Vec<usize> = self
+                .track_library
+                .tracks()
+                .iter()
+                .enumerate()
+                .filter_map(|(i, t)| t.group.is_none().then_some(i))
+                .collect();
+            draw_sidebar_ungrouped_tracks(
+                ui,
+                &ungrouped,
+                self.track_library.tracks(),
+                &groups,
+                active_is_file,
+                loaded_path,
+                &mut action,
+            );
+        });
+        if let Some(act) = action {
+            self.apply_track_sidebar_action(act);
+        }
+    }
+
+    fn draw_mobile_visuals_tab(&mut self, ui: &mut Ui) {
+        let portrait = ui.available_width() < 600.0;
+        let can_dual = portrait && ui.available_height() >= 420.0;
+        let show_dual = can_dual && self.mobile_dual_analyzers;
+
+        self.draw_analyzer_toolbar(ui, show_dual, can_dual);
+        ui.add_space(4.0);
+        let sr = self.active_sample_rate();
+
+        if portrait {
+            if draw_stereo_meters_horizontal(ui, &self.telemetry) {
+                self.telemetry.clear_alerts();
+            }
+            ui.add_space(6.0);
+
+            if show_dual {
+                let half_h = ((ui.available_height() - 8.0) * 0.5).max(150.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), half_h),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        draw_view_selector_row(ui, &mut self.left_analyzer);
+                        ui.add_space(3.0);
+                        draw_analyzer_pane(
+                            ui,
+                            self.left_analyzer,
+                            &self.telemetry,
+                            self.scope_opts,
+                            self.analyzer_opts,
+                            &mut self.spectro_cache,
+                            sr,
+                        );
+                    },
+                );
+                ui.add_space(6.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), ui.available_height().max(150.0)),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        draw_view_selector_row(ui, &mut self.right_analyzer);
+                        ui.add_space(3.0);
+                        draw_analyzer_pane(
+                            ui,
+                            self.right_analyzer,
+                            &self.telemetry,
+                            self.scope_opts,
+                            self.analyzer_opts,
+                            &mut self.spectro_cache,
+                            sr,
+                        );
+                    },
+                );
+            } else {
+                draw_view_selector_row(ui, &mut self.left_analyzer);
+                ui.add_space(4.0);
+                draw_analyzer_pane(
+                    ui,
+                    self.left_analyzer,
+                    &self.telemetry,
+                    self.scope_opts,
+                    self.analyzer_opts,
+                    &mut self.spectro_cache,
+                    sr,
+                );
+            }
+        } else {
+            ui.horizontal_top(|ui| {
+                if draw_stereo_meters(ui, &self.telemetry) {
+                    self.telemetry.clear_alerts();
+                }
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    draw_view_selector_row(ui, &mut self.left_analyzer);
+                    ui.add_space(4.0);
+                    draw_analyzer_pane(
+                        ui,
+                        self.left_analyzer,
+                        &self.telemetry,
+                        self.scope_opts,
+                        self.analyzer_opts,
+                        &mut self.spectro_cache,
+                        sr,
+                    );
+                });
+            });
+        }
+    }
+
+    fn draw_mobile_source_tab(&mut self, ui: &mut Ui) {
+        ScrollArea::vertical()
+            .id_salt("mobile_source_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                self.draw_mobile_source_card(ui);
+                ui.add_space(8.0);
+                self.draw_mobile_output_card(ui);
+                ui.add_space(8.0);
+                draw_mobile_card(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("rackkit-studio")
+                                .strong()
+                                .color(Color32::from_rgb(92, 224, 184)),
+                        );
+                        ui.hyperlink_to(
+                            RichText::new("Documentation & Lua DSP Guide ↗")
+                                .color(Color32::from_rgb(138, 178, 212)),
+                            "https://mattijsf.github.io/rackkit/",
+                        );
+                    });
+                });
+            });
+    }
+
+    fn draw_mobile_source_card(&mut self, ui: &mut Ui) {
+        let mut changed = false;
+        draw_mobile_card(ui, |ui| {
+            ui.label(RichText::new("SIGNAL SOURCE").small().strong().weak());
+            ui.add_space(4.0);
+
+            ui.horizontal_wrapped(|ui| {
+                for kind in SourceKind::ALL {
+                    let selected = self.source_params.kind == kind;
+                    if ui.selectable_label(selected, kind.label()).clicked() {
+                        self.source_params.kind = kind;
+                        changed = true;
+                        if kind == SourceKind::AudioFile
+                            && self.decoded_audio.is_none()
+                            && !self.decoding_audio
+                        {
+                            if let Some(path) = self.track_library.preferred_existing_path() {
+                                self.load_saved_track(&path, self.source_params.playing);
+                            } else if self.track_library.is_empty() {
+                                self.pick_and_open_audio(None);
+                            }
+                        }
+                    }
+                }
+            });
+
+            if self.source_params.kind == SourceKind::Music {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    self.draw_music_controls(ui, &mut changed);
+                });
+                ui.label(
+                    RichText::new(self.source_params.music_style.description())
+                        .small()
+                        .weak(),
+                );
+            }
+
+            if self.source_params.kind == SourceKind::AudioFile {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    self.draw_audio_file_controls(ui, &mut changed);
+                });
+            }
+
+            if self.source_params.kind != SourceKind::Silence {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Input Level");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{:.1} dB", self.source_params.level_db))
+                                .monospace()
+                                .small(),
+                        );
+                    });
+                });
+                ui.spacing_mut().slider_width = (ui.available_width() - 4.0).max(80.0);
+                ui.spacing_mut().interact_size.y = 26.0;
+                if ui
+                    .add(
+                        egui::Slider::new(&mut self.source_params.level_db, -60.0..=0.0)
+                            .show_value(false),
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+            }
+
+            self.draw_mobile_source_extras(ui, &mut changed);
+        });
+
+        if changed {
+            self.sync_source_params();
+        }
+    }
+
+    fn draw_mobile_source_extras(&mut self, ui: &mut Ui, changed: &mut bool) {
+        if self.source_params.kind.uses_frequency() {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label("Frequency");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{:.0} Hz", self.source_params.freq_hz))
+                            .monospace()
+                            .small(),
+                    );
+                });
+            });
+            ui.spacing_mut().slider_width = (ui.available_width() - 4.0).max(80.0);
+            ui.spacing_mut().interact_size.y = 26.0;
+            if ui
+                .add(
+                    egui::Slider::new(&mut self.source_params.freq_hz, 20.0..=20_000.0)
+                        .logarithmic(true)
+                        .show_value(false),
+                )
+                .changed()
+            {
+                *changed = true;
+            }
+            ui.horizontal_wrapped(|ui| {
+                for (hz, text) in [
+                    (100.0, "100 Hz"),
+                    (440.0, "440 Hz"),
+                    (1000.0, "1 kHz"),
+                    (8000.0, "8 kHz"),
+                ] {
+                    if ui.button(text).clicked() {
+                        self.source_params.freq_hz = hz;
+                        *changed = true;
+                    }
+                }
+            });
+        }
+
+        if self.source_params.kind == SourceKind::LogSweep {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label("Sweep Period");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{:.1} s", self.source_params.sweep_seconds))
+                            .monospace()
+                            .small(),
+                    );
+                });
+            });
+            ui.spacing_mut().slider_width = (ui.available_width() - 4.0).max(80.0);
+            if ui
+                .add(
+                    egui::Slider::new(&mut self.source_params.sweep_seconds, 1.0..=16.0)
+                        .show_value(false),
+                )
+                .changed()
+            {
+                *changed = true;
+            }
+        }
+
+        if self.source_params.kind == SourceKind::Impulse {
+            ui.add_space(6.0);
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("⚡ Fire Single Impulse").strong())
+                        .min_size(egui::vec2(ui.available_width(), 32.0)),
+                )
+                .clicked()
+            {
+                if let Some(audio) = &self.audio {
+                    audio.resume_if_suspended();
+                }
+                self.impulse_animate_until = Some(Instant::now() + Duration::from_secs(6));
+                self.send_audio(AudioCommand::TriggerImpulse);
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label("Repeat Interval");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{:.2} s", self.source_params.impulse_seconds))
+                            .monospace()
+                            .small(),
+                    );
+                });
+            });
+            ui.spacing_mut().slider_width = (ui.available_width() - 4.0).max(80.0);
+            if ui
+                .add(
+                    egui::Slider::new(&mut self.source_params.impulse_seconds, 0.25..=6.0)
+                        .show_value(false),
+                )
+                .changed()
+            {
+                *changed = true;
+            }
+        }
+
+        if self.source_params.kind.uses_channel_mode() {
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Channels:").small().weak());
+                for mode in ChannelMode::ALL {
+                    if ui
+                        .selectable_label(self.source_params.channel_mode == mode, mode.label())
+                        .clicked()
+                    {
+                        self.source_params.channel_mode = mode;
+                        *changed = true;
+                    }
+                }
+            });
+        }
+    }
+
+    fn draw_mobile_output_card(&mut self, ui: &mut Ui) {
+        draw_mobile_card(ui, |ui| {
+            ui.label(
+                RichText::new("OUTPUT & AUDIO ENGINE")
+                    .small()
+                    .strong()
+                    .weak(),
+            );
+            ui.add_space(4.0);
+
+            ui.horizontal(|ui| {
+                ui.label("Master Trim");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{:+.1} dB", self.master_db))
+                            .monospace()
+                            .small(),
+                    );
+                });
+            });
+            let mut master = self.master_db;
+            ui.spacing_mut().slider_width = (ui.available_width() - 4.0).max(80.0);
+            ui.spacing_mut().interact_size.y = 26.0;
+            if ui
+                .add(egui::Slider::new(&mut master, -36.0..=6.0).show_value(false))
+                .changed()
+            {
+                self.master_db = master;
+                self.send_audio(AudioCommand::SetMasterDb(master));
+            }
+
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .checkbox(&mut self.safety_limiter, "Safety Limiter (-0.7 dBFS)")
+                    .changed()
+                {
+                    self.send_audio(AudioCommand::SetSafetyLimiter(self.safety_limiter));
+                }
+                if ui.button("⟲ Reset Signal").clicked() {
+                    self.send_audio(AudioCommand::ResetGenerator);
+                }
+            });
+
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                self.draw_device_and_cpu_controls(ui);
+            });
+        });
+    }
+
     fn draw_floating_toast(&self, ctx: &Context) {
         let Some((msg, when)) = &self.status_toast else {
             return;
@@ -3354,13 +4394,21 @@ impl StudioApp {
         };
         let a = (alpha * 240.0) as u8;
         let screen = ctx.screen_rect();
-        egui::Area::new(egui::Id::new("studio_floating_toast"))
-            .order(egui::Order::Tooltip)
-            .interactable(false)
-            .anchor(
+        let (anchor, offset) = if self.compact_layout {
+            (
+                egui::Align2::CENTER_TOP,
+                egui::vec2(0.0, screen.top() + 50.0),
+            )
+        } else {
+            (
                 egui::Align2::RIGHT_TOP,
                 egui::vec2(-16.0, (screen.top() + 86.0).min(110.0)),
             )
+        };
+        egui::Area::new(egui::Id::new("studio_floating_toast"))
+            .order(egui::Order::Tooltip)
+            .interactable(false)
+            .anchor(anchor, offset)
             .show(ctx, |ui| {
                 Frame::new()
                     .fill(Color32::from_rgba_unmultiplied(24, 42, 46, a))
@@ -3469,13 +4517,18 @@ impl eframe::App for StudioApp {
             self.telemetry.spectro_revision,
         );
 
+        self.compact_layout = is_compact_layout(ctx);
         self.poll_background();
         self.handle_shortcuts_and_drops(ctx);
 
-        self.draw_top_bars(ctx);
-        self.draw_sidebar(ctx);
-        self.draw_bottom_visualizers(ctx);
-        self.draw_center_workspace(ctx);
+        if self.compact_layout {
+            self.draw_mobile_layout(ctx);
+        } else {
+            self.draw_top_bars(ctx);
+            self.draw_sidebar(ctx);
+            self.draw_bottom_visualizers(ctx);
+            self.draw_center_workspace(ctx);
+        }
         self.draw_floating_toast(ctx);
 
         #[cfg(target_arch = "wasm32")]
@@ -3858,6 +4911,125 @@ enum LoadedEffectAction {
     ToggleRack { id: String, on: bool },
     StartDrag(usize),
     Reorder { from: usize, to: usize },
+}
+
+fn draw_mobile_card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    Frame::new()
+        .fill(Color32::from_rgb(20, 23, 29))
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(44, 50, 60)))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            add_contents(ui);
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_mobile_loaded_row(
+    ui: &mut Ui,
+    idx: usize,
+    slot_count: usize,
+    slot: &EffectSlot,
+    is_selected: bool,
+    rack_on: bool,
+    action: &mut Option<LoadedEffectAction>,
+) {
+    let has_err = slot.refusal.is_some();
+    let row_h = 32.0;
+    let controls_w = if slot_count > 1 { 98.0 } else { 36.0 };
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let mut on = rack_on;
+        let enabled = slot.rack_plugin_id.is_some();
+        let cb = ui.add_enabled(enabled, egui::Checkbox::without_text(&mut on));
+        if cb.changed() {
+            if let Some(id) = &slot.rack_plugin_id {
+                *action = Some(LoadedEffectAction::ToggleRack { id: id.clone(), on });
+            }
+        }
+
+        let label_w = (ui.available_width() - controls_w).max(60.0);
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(label_w, row_h), egui::Sense::click());
+        if is_selected {
+            ui.painter()
+                .rect_filled(rect, 4.0, Color32::from_rgb(22, 56, 50));
+            let bar = egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height()));
+            ui.painter()
+                .rect_filled(bar, 1.5, Color32::from_rgb(76, 214, 174));
+        } else {
+            ui.painter()
+                .rect_filled(rect, 4.0, Color32::from_rgb(29, 34, 42));
+        }
+
+        let mut label = slot.title.clone();
+        if slot.is_dirty() {
+            label.push_str(" •");
+        }
+        let (display, text_color) = if has_err {
+            (format!("⚠ {label}"), Color32::from_rgb(245, 118, 118))
+        } else if rack_on {
+            (label, Color32::from_rgb(116, 236, 194))
+        } else {
+            (label, Color32::from_rgb(208, 216, 228))
+        };
+
+        let mut job = egui::text::LayoutJob::single_section(
+            display,
+            egui::TextFormat {
+                font_id: egui::FontId::proportional(13.0),
+                color: text_color,
+                ..Default::default()
+            },
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width((label_w - 16.0).max(20.0));
+        let galley = ui.fonts(|f| f.layout_job(job));
+        let text_pos = egui::pos2(rect.min.x + 10.0, rect.center().y - galley.size().y * 0.5);
+        ui.painter().galley(text_pos, galley, text_color);
+
+        if resp.clicked() {
+            *action = Some(LoadedEffectAction::Select(idx));
+        }
+
+        if slot_count > 1 {
+            if ui
+                .add_enabled(
+                    idx > 0,
+                    egui::Button::new(RichText::new("▲").small()).min_size(egui::vec2(24.0, 26.0)),
+                )
+                .on_hover_text("Move effect earlier in chain")
+                .clicked()
+            {
+                *action = Some(LoadedEffectAction::Reorder {
+                    from: idx,
+                    to: idx - 1,
+                });
+            }
+            if ui
+                .add_enabled(
+                    idx + 1 < slot_count,
+                    egui::Button::new(RichText::new("▼").small()).min_size(egui::vec2(24.0, 26.0)),
+                )
+                .on_hover_text("Move effect later in chain")
+                .clicked()
+            {
+                *action = Some(LoadedEffectAction::Reorder {
+                    from: idx,
+                    to: idx + 1,
+                });
+            }
+        }
+
+        if slot.compiling {
+            ui.spinner();
+        } else if ui
+            .add(egui::Button::new(RichText::new("×").weak()).min_size(egui::vec2(24.0, 26.0)))
+            .clicked()
+        {
+            *action = Some(LoadedEffectAction::Remove(idx));
+        }
+    });
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -78,7 +78,8 @@ fn draw_presets_bar(
                 })
             });
 
-            if plugin.presets.len() <= 6 {
+            let inline_limit = if ui.available_width() < 420.0 { 3 } else { 6 };
+            if plugin.presets.len() <= inline_limit {
                 for (idx, preset) in plugin.presets.iter().enumerate() {
                     let selected = active == Some(idx);
                     if ui.selectable_label(selected, &preset.name).clicked() {
@@ -112,6 +113,7 @@ fn draw_presets_bar(
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(2.0);
             if ui
                 .add_enabled(
                     any_modified,
@@ -319,7 +321,10 @@ fn draw_fader_bank(
     let spacing_total =
         (count.saturating_sub(1) as f32) * 2.0 + if scale_gutter > 0.0 { 4.0 } else { 0.0 };
     let inner_avail = (avail - scale_gutter - spacing_total - 20.0).max(0.0);
-    let col_w = (inner_avail / count.max(1) as f32).clamp(28.0_f32, 54.0_f32);
+    let min_col_w = if avail < 520.0 { 36.0_f32 } else { 28.0_f32 };
+    let col_w = (inner_avail / count.max(1) as f32).clamp(min_col_w, 54.0_f32);
+    let total_strip_w = scale_gutter + (count as f32) * col_w + spacing_total;
+    let overflows = total_strip_w > (avail - 16.0).max(0.0);
     let bank_frame = Frame::new()
         .fill(if disabled {
             Color32::from_rgb(20, 22, 26)
@@ -332,14 +337,22 @@ fn draw_fader_bank(
 
     let _ = help;
     bank_frame.show(ui, |ui| {
-        egui::ScrollArea::horizontal()
+        let mut scroll = egui::ScrollArea::horizontal()
             .id_salt(("fader_bank", plugin_id, row_idx, count))
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.add_enabled_ui(!disabled, |ui| {
-                    draw_fader_strip(ui, items, params, values, scale_gutter, col_w, actions);
-                });
+            .auto_shrink([false, true]);
+        if overflows {
+            scroll =
+                scroll.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
+        }
+        scroll.show(ui, |ui| {
+            ui.add_enabled_ui(!disabled, |ui| {
+                draw_fader_strip(ui, items, params, values, scale_gutter, col_w, actions);
             });
+            if overflows {
+                // Reserve clean vertical room below band labels for the always-visible scrollbar.
+                ui.add_space(12.0);
+            }
+        });
     });
 }
 
@@ -461,7 +474,19 @@ fn draw_fader(
     let modified = (value - param.default).abs() > 1e-4;
     let total_h = FADER_TOP_HEIGHT + FADER_TRACK_HEIGHT + FADER_BOTTOM_HEIGHT;
 
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, total_h), Sense::click_and_drag());
+    let (rect, _col_resp) = ui.allocate_exact_size(Vec2::new(width, total_h), Sense::hover());
+    let track_interact_rect = Rect::from_min_max(
+        Pos2::new(rect.left(), rect.top() + FADER_TOP_HEIGHT),
+        Pos2::new(
+            rect.right(),
+            rect.top() + FADER_TOP_HEIGHT + FADER_TRACK_HEIGHT,
+        ),
+    );
+    let resp = ui.interact(
+        track_interact_rect,
+        ui.make_persistent_id(("fader_track", &param.id, index)),
+        Sense::click_and_drag(),
+    );
     let track_top = rect.top() + FADER_TOP_HEIGHT + 6.0;
     let track_bottom = rect.top() + FADER_TOP_HEIGHT + FADER_TRACK_HEIGHT - 6.0;
     let track_h = (track_bottom - track_top).max(1.0);
@@ -853,12 +878,20 @@ fn draw_param_row(
     let tooltip = format_param_tooltip(param, help);
     let modified = (value - param.default).abs() > 1e-4;
 
+    let label_text = if modified {
+        RichText::new(label).color(Color32::from_rgb(168, 232, 212))
+    } else {
+        RichText::new(label)
+    };
+
+    // On narrow mobile/compact panes, stack label+readout above a full-width slider or wrapped
+    // choices so thumbs have generous travel and labels/options never clip.
+    if ui.available_width() < 400.0 {
+        draw_param_row_stacked(ui, index, param, value, label_text, &tooltip, actions);
+        return;
+    }
+
     ui.horizontal(|ui| {
-        let label_text = if modified {
-            RichText::new(label).color(Color32::from_rgb(168, 232, 212))
-        } else {
-            RichText::new(label)
-        };
         let label_w = (ui.available_width() * 0.28).clamp(76.0, 116.0);
         let lbl = ui
             .add_sized([label_w, 20.0], egui::Label::new(label_text).truncate())
@@ -914,19 +947,21 @@ fn draw_param_row(
             }
             Kind::Choice(options) => {
                 if options.len() <= 4 {
-                    for (opt_name, opt_val) in options {
-                        let selected = (value - opt_val).abs() < 1e-4;
-                        if ui
-                            .selectable_label(selected, opt_name)
-                            .on_hover_text(&tooltip)
-                            .clicked()
-                        {
-                            actions.push(ControlAction::SetParam {
-                                param: index,
-                                value: *opt_val,
-                            });
+                    ui.horizontal_wrapped(|ui| {
+                        for (opt_name, opt_val) in options {
+                            let selected = (value - opt_val).abs() < 1e-4;
+                            if ui
+                                .selectable_label(selected, opt_name)
+                                .on_hover_text(&tooltip)
+                                .clicked()
+                            {
+                                actions.push(ControlAction::SetParam {
+                                    param: index,
+                                    value: *opt_val,
+                                });
+                            }
                         }
-                    }
+                    });
                 } else {
                     let current_text = param.readout(value);
                     ComboBox::from_id_salt(("param_choice", &param.id, index))
@@ -946,6 +981,119 @@ fn draw_param_row(
             }
         }
     });
+}
+
+fn draw_param_row_stacked(
+    ui: &mut Ui,
+    index: usize,
+    param: &Param,
+    value: f32,
+    label_text: RichText,
+    tooltip: &str,
+    actions: &mut Vec<ControlAction>,
+) {
+    match &param.kind {
+        Kind::Number => {
+            let mut reset = false;
+            ui.horizontal(|ui| {
+                let lbl = ui
+                    .add(egui::Label::new(label_text).truncate())
+                    .on_hover_text(tooltip);
+                if lbl.double_clicked() {
+                    reset = true;
+                }
+                let readout = param.readout(value);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let r = ui
+                        .label(RichText::new(readout).monospace().small())
+                        .on_hover_text(format!(
+                            "Raw value: {value:.4}\nDouble-tap slider to reset"
+                        ));
+                    if r.double_clicked() {
+                        reset = true;
+                    }
+                });
+            });
+            let mut current = value;
+            let slider_w = (ui.available_width() - 4.0).max(80.0);
+            ui.spacing_mut().slider_width = slider_w;
+            ui.spacing_mut().interact_size.y = 26.0;
+            let resp = ui
+                .add(
+                    egui::Slider::new(&mut current, param.min..=param.max)
+                        .logarithmic(param.taper == Taper::Log)
+                        .show_value(false)
+                        .clamping(egui::SliderClamping::Always),
+                )
+                .on_hover_text(tooltip);
+            if reset || resp.double_clicked() {
+                actions.push(ControlAction::SetParam {
+                    param: index,
+                    value: param.default,
+                });
+            } else if resp.changed() {
+                actions.push(ControlAction::SetParam {
+                    param: index,
+                    value: current,
+                });
+            }
+        }
+        Kind::Toggle => {
+            ui.horizontal(|ui| {
+                ui.add(egui::Label::new(label_text).truncate())
+                    .on_hover_text(tooltip);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let mut on = value >= 0.5;
+                    let resp = ui
+                        .checkbox(&mut on, param.readout(value))
+                        .on_hover_text(tooltip);
+                    if resp.changed() {
+                        actions.push(ControlAction::SetParam {
+                            param: index,
+                            value: f32::from(u8::from(on)),
+                        });
+                    }
+                });
+            });
+        }
+        Kind::Choice(options) => {
+            ui.add(egui::Label::new(label_text).truncate())
+                .on_hover_text(tooltip);
+            if options.len() <= 4 {
+                ui.horizontal_wrapped(|ui| {
+                    for (opt_name, opt_val) in options {
+                        let selected = (value - opt_val).abs() < 1e-4;
+                        if ui
+                            .selectable_label(selected, opt_name)
+                            .on_hover_text(tooltip)
+                            .clicked()
+                        {
+                            actions.push(ControlAction::SetParam {
+                                param: index,
+                                value: *opt_val,
+                            });
+                        }
+                    }
+                });
+            } else {
+                let current_text = param.readout(value);
+                ComboBox::from_id_salt(("param_choice", &param.id, index))
+                    .width((ui.available_width() - 8.0).max(120.0))
+                    .selected_text(current_text)
+                    .show_ui(ui, |ui| {
+                        for (opt_name, opt_val) in options {
+                            let selected = (value - opt_val).abs() < 1e-4;
+                            if ui.selectable_label(selected, opt_name).clicked() {
+                                actions.push(ControlAction::SetParam {
+                                    param: index,
+                                    value: *opt_val,
+                                });
+                            }
+                        }
+                    });
+            }
+        }
+    }
 }
 
 fn format_param_tooltip(param: &Param, help: &str) -> String {
