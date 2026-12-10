@@ -57,7 +57,7 @@ without bundling the vendored Lua 5.4 C runtime:
 
 ```toml
 [dependencies]
-rackkit = { version = "0.1", default-features = false }
+rackkit = { version = "1", default-features = false }
 ```
 
 This exposes `rackkit::graph::{compile, Arg, Edge, Engine, Graph, Node, ParamRate, Prim, Program}`

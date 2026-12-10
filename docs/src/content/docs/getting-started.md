@@ -104,7 +104,7 @@ Add `rackkit` to `Cargo.toml`:
 
 ```toml
 [dependencies]
-rackkit = "0.1"
+rackkit = "1"
 ```
 
 Load, build, and process an interleaved stereo `f32` buffer:
